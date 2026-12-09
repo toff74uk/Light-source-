@@ -8,7 +8,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "3.13"
+    MARKETING_VERSION: "3.14"
     CURRENT_PROJECT_VERSION: "${BUILD_NUMBER}"
     TARGETED_DEVICE_FAMILY: "1"
     ENABLE_BITCODE: "NO"
@@ -38,7 +38,7 @@ targets:
           - UIInterfaceOrientationLandscapeRight
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
-        NSLocalNetworkUsageDescription: Light Media can play from a provider or media server on your home network.
+        NSLocalNetworkUsageDescription: Light Media searches your local Wi-Fi for UPnP media servers and plays media from servers you choose.
         ITSAppUsesNonExemptEncryption: false
         UIApplicationSupportsIndirectInputEvents: true
         UIBackgroundModes:

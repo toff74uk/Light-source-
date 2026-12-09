@@ -36,7 +36,7 @@ jobs:
           xcodebuild -version
       - name: Test media library parsing and download validation
         run: |
-          swiftc LightMedia/Core/UPnP.swift LightMedia/Core/DownloadValidation.swift Tests/MediaLibrary/main.swift -o "$RUNNER_TEMP/media-library-tests"
+          swiftc LightMedia/Core/UPnP.swift LightMedia/Core/UPnPDiscovery.swift LightMedia/Core/DownloadValidation.swift Tests/MediaLibrary/main.swift -o "$RUNNER_TEMP/media-library-tests"
           "$RUNNER_TEMP/media-library-tests"
       - name: Install XcodeGen
         run: brew install xcodegen

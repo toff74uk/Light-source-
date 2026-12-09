@@ -93,28 +93,93 @@ class MediaListView: UIView, UITableViewDataSource, UITableViewDelegate {
 
 final class MediaServersViewController: PageViewController {
     override var pageTitle: String { "Add server (UPnP)" }
-    override var pageSubtitle: String { "Connect your NAS on the same Wi-Fi, then browse it in My Music or My Videos." }
+    override var pageSubtitle: String { "Find media servers on your Wi-Fi, then browse them in My Music or My Videos." }
     private let list = MediaListView()
     private var connection: Task<Void, Never>?
+    private var discovery: Task<Void, Never>?
     private var busy = false
+    private var searching = false
+    private var hasSearched = false
+    private var discovered: [UPnPServer] = []
+    private var searchMessage = ""
     override func viewDidLoad() {
         super.viewDidLoad()
         content.addSubview(list)
         content.onLayout = { [weak self] pane in self?.list.frame = pane.bounds }
-        list.toolbar([LMButton("＋ Add server") { [weak self] in self?.addServer() }])
+        list.toolbar([
+            LMButton("Search network") { [weak self] in self?.searchNetwork() },
+            LMButton("＋ Add manually") { [weak self] in self?.addServer() }
+        ])
         reload()
     }
-    deinit { connection?.cancel() }
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        if !hasSearched { searchNetwork() }
+    }
+    deinit { connection?.cancel(); discovery?.cancel() }
     private func reload() {
         let servers = MediaServers.all()
-        list.hint.text = busy ? "Connecting to your media server…" : servers.isEmpty ? "Add your NAS address or its full UPnP description URL." : "Tap a server to rename, reconnect or remove it."
-        list.buttons.first?.isEnabled = !busy
+        if busy { list.hint.text = "Connecting to your media server…" }
+        else if searching { list.hint.text = "Searching your Wi-Fi for UPnP media servers…" }
+        else if !searchMessage.isEmpty { list.hint.text = searchMessage }
+        else { list.hint.text = "Search your network or enter a server address manually." }
+        list.buttons.first?.isEnabled = !busy && !searching
+        list.buttons.last?.isEnabled = !busy
         list.rows = servers.map { server in
-            MediaListView.Row(title: server.name, subtitle: server.descriptionURL.host ?? "UPnP media server", icon: "externaldrive.connected.to.line.below", action: { [weak self] in self?.options(server) })
+            MediaListView.Row(title: server.name, subtitle: "Saved · " + (server.descriptionURL.host ?? "UPnP media server"), icon: "externaldrive.connected.to.line.below", action: { [weak self] in
+                guard let self = self, !self.busy else { return }
+                self.options(server)
+            })
         }
+        list.rows += discovered.filter { candidate in
+            !servers.contains { ($0.id == candidate.id || $0.descriptionURL == candidate.descriptionURL) && $0.descriptionURL == candidate.descriptionURL && $0.controlURL == candidate.controlURL }
+        }.map { server in
+            let saved = servers.first { $0.id == server.id || $0.descriptionURL == server.descriptionURL }
+            return MediaListView.Row(title: saved?.name ?? server.name,
+                subtitle: (saved == nil ? "Found · tap to add · " : "New address · tap to reconnect · ") + (server.descriptionURL.host ?? "UPnP"),
+                icon: "wifi", action: { [weak self] in self?.saveDiscovered(server) })
+        }
+    }
+    private func stopSearch() {
+        discovery?.cancel(); discovery = nil; searching = false
+    }
+    private func searchNetwork() {
+        guard !busy, !searching else { return }
+        hasSearched = true; searching = true; discovered = []; searchMessage = ""; reload()
+        discovery = Task { [weak self] in
+            do {
+                let results = try await UPnPDiscovery.discover()
+                try Task.checkCancellation()
+                guard let self = self else { return }
+                self.discovered = results
+                self.searchMessage = results.isEmpty
+                    ? "No media servers found. Enable DLNA, allow Local Network access and search again, or add manually."
+                    : "\(results.count) media server\(results.count == 1 ? "" : "s") found · tap to add; saved servers stay available."
+                self.searching = false; self.reload()
+            } catch is CancellationError { return }
+            catch {
+                guard !Task.isCancelled, let self = self else { return }
+                self.searching = false
+                self.searchMessage = error.localizedDescription
+                self.reload()
+            }
+        }
+    }
+    private func saveDiscovered(_ candidate: UPnPServer) {
+        guard !busy else { return }
+        var server = candidate
+        if let old = MediaServers.all().first(where: { $0.id == candidate.id || $0.descriptionURL == candidate.descriptionURL }) {
+            server.name = old.name
+        }
+        do {
+            try MediaServers.add(server)
+            reload()
+            Ui.toast("Connected · " + server.name)
+        } catch { Ui.message(self, title: "Server not added", message: "Could not save the connection. Please try again.") }
     }
     private func addServer(_ current: UPnPServer? = nil) {
         guard !busy else { return }
+        if searching { stopSearch(); searchMessage = "Search stopped. Tap Search network to try again."; reload() }
         let alert = UIAlertController(title: current == nil ? "Add server (UPnP)" : "Reconnect server", message: "Enter your NAS address, e.g. 192.168.1.20, or its UPnP description URL including the media port. Media Server/DLNA must be enabled on the NAS.", preferredStyle: .alert)
         alert.addTextField { field in
             field.placeholder = "192.168.1.20 or http://nas:port/description.xml"
@@ -209,7 +274,7 @@ final class UPnPBrowserView: MediaListView {
         task?.cancel(); ticket += 1; loading = false; server = nil; path = []; entries = []; query = ""
         buttons.first?.isEnabled = false
         let servers = MediaServers.all()
-        hint.text = servers.isEmpty ? "Add a UPnP server in Settings to browse your \(type == .music ? "music" : "videos")." : "Choose a server · use the same Wi-Fi as your NAS."
+        hint.text = servers.isEmpty ? "Tap ＋ Server to automatically find a media server for your \(type == .music ? "music" : "videos")." : "Choose a server · use the same Wi-Fi as your NAS."
         rows = servers.map { server in
             Row(title: server.name, subtitle: "UPnP media library", icon: "externaldrive", action: { [weak self] in
                 self?.server = server; self?.path = [("0", server.name)]; self?.refresh()

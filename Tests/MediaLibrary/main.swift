@@ -52,3 +52,16 @@ rejects("Reject masquerading playlists") { try DownloadValidation.checkResponse(
 rejects("Reject login pages") { try DownloadValidation.checkResponse(status: 200, mime: "text/html", prefix: Data("<html>Login".utf8), bytes: 100) }
 rejects("Reject empty files") { try DownloadValidation.checkResponse(status: 200, mime: "video/mp4", prefix: Data(), bytes: 0) }
 print("Media library parser, paging and download validation checks passed.")
+
+let wifiIP = UPnPDiscovery.ipv4("192.168.1.20")!
+let peers = UPnPDiscovery.hosts(ip: wifiIP, mask: 0xffffff00)
+expect(peers.count == 253 && !peers.contains(wifiIP) && !peers.contains(0xc0a801ff), "Wi-Fi scan excludes self and broadcast")
+expect(UPnPDiscovery.hosts(ip: wifiIP, mask: 0xffffff00) == UPnPDiscovery.hosts(ip: wifiIP, mask: 0xffff0000), "Larger networks are bounded to /24")
+expect(UPnPDiscovery.hosts(ip: wifiIP, mask: 0xfffffff0).count == 13, "Smaller subnet respected")
+expect(UPnPDiscovery.hosts(ip: UPnPDiscovery.ipv4("8.8.8.8")!, mask: 0xffffff00).isEmpty, "No public network scan")
+func ssdpResponse(_ url: String) -> Data { Data("HTTP/1.1 200 OK\r\nLoCaTiOn: \(url)\r\nST: urn:schemas-upnp-org:device:MediaServer:1\r\n\r\n".utf8) }
+expect(UPnPDiscovery.location(ssdpResponse(base.absoluteString), sender: wifiIP) == base, "Case-insensitive SSDP location")
+expect(UPnPDiscovery.location(ssdpResponse("http://8.8.8.8/description.xml"), sender: wifiIP) == nil, "Reject unrelated host")
+expect(UPnPDiscovery.location(ssdpResponse("http://user:pass@192.168.1.20/description.xml"), sender: wifiIP) == nil, "Reject credentials in discovered locations")
+expect(UPnPDiscovery.unique([server, relativeServer]).count == 1, "Deduplicate media server identity")
+print("UPnP discovery parser, subnet bounds and deduplication checks passed.")
