@@ -255,6 +255,11 @@ final class UPnPBrowserView: MediaListView {
     private var loading = false
     private var ticket = 0
     private var task: Task<Void, Never>?
+    private var discovery: Task<Void, Never>?
+    private var searching = false
+    private var hasSearched = false
+    private var discovered: [UPnPServer] = []
+    private var searchMessage = ""
     init(host: UIViewController, type: LibraryMediaType, onSettings: @escaping () -> Void, onPlay: @escaping (MediaItem) -> Void) {
         self.host = host; self.type = type; self.onPlay = onPlay; self.onSettings = onSettings
         super.init(frame: .zero)
@@ -268,25 +273,108 @@ final class UPnPBrowserView: MediaListView {
         showServers()
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
-    deinit { task?.cancel(); NotificationCenter.default.removeObserver(self) }
-    @objc private func serversChanged() { showServers() }
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        // Request local network access only when the user actually opens the library.
+        if window == nil {
+            if searching { hasSearched = false }
+            stopDiscovery()
+        } else if server == nil && !hasSearched {
+            searchNetwork()
+        }
+    }
+    deinit {
+        task?.cancel(); discovery?.cancel()
+        NotificationCenter.default.removeObserver(self)
+    }
+    @objc private func serversChanged() {
+        if server == nil { renderServers() }
+    }
     private func showServers() {
         task?.cancel(); ticket += 1; loading = false; server = nil; path = []; entries = []; query = ""
-        buttons.first?.isEnabled = false
-        let servers = MediaServers.all()
-        hint.text = servers.isEmpty ? "Tap ＋ Server to automatically find a media server for your \(type == .music ? "music" : "videos")." : "Choose a server · use the same Wi-Fi as your NAS."
-        rows = servers.map { server in
-            Row(title: server.name, subtitle: "UPnP media library", icon: "externaldrive", action: { [weak self] in
-                self?.server = server; self?.path = [("0", server.name)]; self?.refresh()
-            })
+        renderServers()
+        if window != nil && !hasSearched { searchNetwork() }
+    }
+    private func stopDiscovery() {
+        discovery?.cancel(); discovery = nil; searching = false
+    }
+    private func searchNetwork() {
+        guard server == nil, !searching else { return }
+        hasSearched = true; searching = true; discovered = []; searchMessage = ""
+        renderServers()
+        discovery = Task { [weak self] in
+            do {
+                let results = try await UPnPDiscovery.discover()
+                try Task.checkCancellation()
+                guard let self = self, self.server == nil else { return }
+                self.discovered = results
+                self.searchMessage = results.isEmpty
+                    ? "No servers found. Check Wi-Fi, DLNA and Local Network permission, or add manually."
+                    : "\(results.count) media server\(results.count == 1 ? "" : "s") found · tap to open."
+                self.searching = false
+                self.discovery = nil
+                self.renderServers()
+            } catch {
+                guard !Task.isCancelled, let self = self, self.server == nil else { return }
+                self.searching = false
+                self.discovery = nil
+                self.searchMessage = error.localizedDescription
+                self.renderServers()
+            }
         }
+    }
+    private func renderServers() {
+        guard server == nil else { return }
+        buttons.first?.isEnabled = false
+        buttons[1].title = searching ? "Searching…" : "Find servers"
+        buttons[1].isEnabled = !searching
+        buttons[2].isEnabled = false
+        let saved = MediaServers.all()
+        func matches(_ a: UPnPServer, _ b: UPnPServer) -> Bool {
+            a.id == b.id || a.descriptionURL == b.descriptionURL
+        }
+        if searching { hint.text = "Searching your Wi-Fi for UPnP media servers…" }
+        else if !searchMessage.isEmpty { hint.text = searchMessage }
+        else { hint.text = "Choose a server or tap Find servers. Use ＋ Server to add manually." }
+        rows = saved.map { old in
+            let found = discovered.first { matches(old, $0) }
+            var selected = found ?? old
+            selected.name = old.name
+            let destination = selected
+            return Row(title: old.name,
+                       subtitle: found == nil ? "Saved · " + (old.descriptionURL.host ?? "UPnP") : "Found on Wi-Fi · " + (destination.descriptionURL.host ?? "UPnP"),
+                       icon: found == nil ? "externaldrive" : "wifi",
+                       action: { [weak self] in self?.openServer(destination) })
+        }
+        rows += discovered.filter { candidate in
+            !saved.contains { matches($0, candidate) }
+        }.map { candidate in
+            Row(title: candidate.name, subtitle: "Found on Wi-Fi · tap to open · " + (candidate.descriptionURL.host ?? "UPnP"),
+                icon: "wifi", action: { [weak self] in self?.openServer(candidate) })
+        }
+    }
+    private func openServer(_ selected: UPnPServer) {
+        if searching { hasSearched = false }
+        stopDiscovery()
+        // Persist only a server the user selects; reuse its stable UPnP ID and
+        // preferred name when discovery finds a changed DHCP address.
+        if !MediaServers.all().contains(selected) {
+            do { try MediaServers.add(selected) }
+            catch { Ui.toast("Could not save this server; you can still browse it.") }
+        }
+        server = selected
+        path = [("0", selected.name)]
+        refresh()
     }
     private func back() {
         if path.count <= 1 { showServers() }
         else { path.removeLast(); query = ""; refresh() }
     }
     private func refresh() {
-        guard server != nil else { showServers(); return }
+        guard server != nil else { searchNetwork(); return }
+        buttons[1].title = "Refresh"
+        buttons[1].isEnabled = true
+        buttons[2].isEnabled = true
         task?.cancel(); ticket += 1; loading = false; entries = []; offset = 0; more = false
         fetch()
     }
