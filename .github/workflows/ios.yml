@@ -11,6 +11,10 @@ on:
         description: "Sign and upload to TestFlight"
         type: boolean
         default: true
+      multicast:
+        description: "Enable multicast (only after Apple approves this App ID)"
+        type: boolean
+        default: false
 
 concurrency:
   group: ios-${{ github.ref }}
@@ -24,6 +28,8 @@ jobs:
     env:
       BUNDLE_ID: com.example.lightmedia
       TEAM_ID: ""
+      LIGHTMEDIA_ENTITLEMENTS: ""
+      LIGHTMEDIA_MULTICAST_FLAG: LIGHTMEDIA_MULTICAST
       BUILD_NUMBER: ${{ github.run_number }}
     steps:
       - uses: actions/checkout@v4
@@ -36,7 +42,7 @@ jobs:
           xcodebuild -version
       - name: Test media library parsing and download validation
         run: |
-          swiftc LightMedia/Core/UPnP.swift LightMedia/Core/UPnPDiscovery.swift LightMedia/Core/DownloadValidation.swift Tests/MediaLibrary/main.swift -o "$RUNNER_TEMP/media-library-tests"
+          swiftc -D LIGHTMEDIA_MULTICAST LightMedia/Core/UPnP.swift LightMedia/Core/UPnPDiscovery.swift LightMedia/Core/DownloadValidation.swift Tests/MediaLibrary/main.swift -o "$RUNNER_TEMP/media-library-tests"
           "$RUNNER_TEMP/media-library-tests"
       - name: Install XcodeGen
         run: brew install xcodegen
@@ -79,6 +85,8 @@ jobs:
       TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
       ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
       ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      LIGHTMEDIA_ENTITLEMENTS: ${{ inputs.multicast && 'ci/Multicast.entitlements' || '' }}
+      LIGHTMEDIA_MULTICAST_FLAG: ${{ inputs.multicast && 'LIGHTMEDIA_MULTICAST' || '' }}
       BUILD_NUMBER: ${{ github.run_number }}
     steps:
       - uses: actions/checkout@v4

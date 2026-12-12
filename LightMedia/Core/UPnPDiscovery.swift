@@ -1,9 +1,11 @@
 import Foundation
 import Darwin
 
-/// Only searches the current private IPv4 Wi-Fi subnet, never cellular or a remote range.
+/// Standards-based UPnP discovery on the current Wi-Fi network. No host or port sweep.
 enum UPnPDiscovery {
     static let searchTarget = "urn:schemas-upnp-org:device:MediaServer:1"
+    static let contentTarget = "urn:schemas-upnp-org:service:ContentDirectory:1"
+    static let searchTargets = [searchTarget, contentTarget, "ssdp:all"]
     static func ipv4(_ text: String) -> UInt32? {
         var address = in_addr()
         guard text.withCString({ inet_pton(AF_INET, $0, &address) }) == 1 else { return nil }
@@ -15,15 +17,12 @@ enum UPnPDiscovery {
     static func privateAddress(_ ip: UInt32) -> Bool {
         ip >> 24 == 10 || ip >> 20 == 0xac1 || ip >> 16 == 0xc0a8 || ip >> 16 == 0xa9fe
     }
-    static func hosts(ip: UInt32, mask: UInt32) -> [UInt32] {
-        guard privateAddress(ip) else { return [] }
-        // Bound even a large home network to the current /24; respect smaller subnets.
-        let bounded = max(mask, 0xffffff00)
-        let first = ip & bounded, last = first | ~bounded
-        guard last - first > 1 else { return [] }
-        return ((first + 1)..<last).filter { $0 != ip && privateAddress($0) }
+    static func isLocalPeer(_ peer: UInt32, ip: UInt32, mask: UInt32) -> Bool {
+        guard privateAddress(peer), peer != ip, mask != 0,
+              (peer & mask) == (ip & mask) else { return false }
+        let network = ip & mask
+        return peer != network && peer != (network | ~mask)
     }
-
     static func location(_ data: Data, sender: UInt32) -> URL? {
         guard data.count <= 8192, let text = String(data: data, encoding: .utf8) else { return nil }
         let lines = text.components(separatedBy: .newlines).filter { !$0.isEmpty }
@@ -33,8 +32,16 @@ enum UPnPDiscovery {
             guard fields.count == 2, fields[0].trimmingCharacters(in: .whitespaces).lowercased() == "location" else { continue }
             let value = fields[1].trimmingCharacters(in: .whitespacesAndNewlines)
             guard let url = UPnPClient.httpURL(value), let host = url.host,
-                  ipv4(host) == sender, privateAddress(sender), url.fragment == nil else { return nil }
-            return url
+                  privateAddress(sender), url.fragment == nil else { return nil }
+            if let advertised = ipv4(host) { return advertised == sender ? url : nil }
+            // Some devices advertise a local hostname instead of an IP.
+            // Pin the description request to the actual SSDP sender, never arbitrary DNS.
+            let normalized = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            guard normalized.hasSuffix(".local") || !normalized.contains("."),
+                  !normalized.contains(":"), !normalized.isEmpty,
+                  var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+            components.host = address(sender)
+            return components.url
         }
         return nil
     }
@@ -66,7 +73,7 @@ enum UPnPDiscovery {
                   (iface.ifa_flags & UInt32(IFF_UP)) != 0 else { continue }
             let ip = addr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { UInt32(bigEndian: $0.pointee.sin_addr.s_addr) }
             let mask = netmask.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { UInt32(bigEndian: $0.pointee.sin_addr.s_addr) }
-            if privateAddress(ip), !hosts(ip: ip, mask: mask).isEmpty { return (ip, mask) }
+            if privateAddress(ip), mask != 0 { return (ip, mask) }
         }
         throw LibraryError("Connect to your home Wi-Fi to find media servers. You can also enter the server address manually.")
     }
@@ -80,39 +87,53 @@ enum UPnPDiscovery {
         return result
     }
 
-    private static func searchPacket(host: String, multicast: Bool) -> Data {
-        let mx = multicast ? "MX: 2\r\n" : ""
-        return Data("M-SEARCH * HTTP/1.1\r\nHOST: \(host):1900\r\nMAN: \"ssdp:discover\"\r\n\(mx)ST: \(searchTarget)\r\nUSER-AGENT: iOS UPnP/1.1 LightMedia/3.14\r\n\r\n".utf8)
+    static func searchPacket(target: String) -> Data {
+        Data("M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: \(target)\r\nUSER-AGENT: iOS/15 UPnP/1.1 LightMedia/3.15\r\n\r\n".utf8)
     }
 
-    private static func ssdp(ip: UInt32, peers: [UInt32]) throws -> [URL] {
+    #if LIGHTMEDIA_MULTICAST
+    private static func ssdp(ip: UInt32, mask: UInt32) throws -> [URL] {
         let fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
-        guard fd >= 0 else { throw LibraryError("Could not open the local network. Check Local Network permission.") }
+        guard fd >= 0 else { throw LibraryError("Could not open the local network.") }
         defer { Darwin.close(fd) }
         var local = socketAddress(ip, port: 0)
         let bound = withUnsafePointer(to: &local) { p in
             p.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
         }
         guard bound == 0, fcntl(fd, F_SETFL, O_NONBLOCK) == 0 else {
-            throw LibraryError("Could not start the Wi-Fi search. Check Local Network permission.")
+            throw LibraryError("Could not start Wi-Fi discovery. Check Local Network access.")
         }
-        let allowed = Set(peers)
+        var iface = in_addr(s_addr: ip.bigEndian)
+        var ttl: UInt8 = 1
+        guard setsockopt(fd, IPPROTO_IP, IP_MULTICAST_IF, &iface, socklen_t(MemoryLayout<in_addr>.size)) == 0,
+              setsockopt(fd, IPPROTO_IP, IP_MULTICAST_TTL, &ttl, socklen_t(MemoryLayout<UInt8>.size)) == 0 else {
+            throw LibraryError("Could not configure Wi-Fi multicast discovery.")
+        }
         var locations = Set<URL>()
-        func send(_ destination: UInt32, multicast: Bool) {
-            var remote = socketAddress(destination, port: 1900)
-            let data = searchPacket(host: address(destination), multicast: multicast)
-            _ = data.withUnsafeBytes { bytes in
-                withUnsafePointer(to: &remote) { p in
-                    p.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                        Darwin.sendto(fd, bytes.baseAddress, bytes.count, 0, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+        func sendSearches() throws {
+            var remote = socketAddress(0xeffffffa, port: 1900)
+            for target in searchTargets {
+                try Task.checkCancellation()
+                let data = searchPacket(target: target)
+                let sent = data.withUnsafeBytes { bytes in
+                    withUnsafePointer(to: &remote) { p in
+                        p.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                            Darwin.sendto(fd, bytes.baseAddress, bytes.count, 0, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                        }
                     }
+                }
+                guard sent == data.count else {
+                    if errno == EACCES || errno == EPERM {
+                        throw LibraryError("Local Network access is blocked. Allow Light Media in iPhone Settings → Privacy & Security → Local Network, then search again.")
+                    }
+                    throw LibraryError("Could not send a UPnP discovery request. Check Wi-Fi and try again.")
                 }
             }
         }
         func receive(seconds: Double) throws {
             let end = DispatchTime.now().uptimeNanoseconds + UInt64(seconds * 1_000_000_000)
             var buffer = [UInt8](repeating: 0, count: 8192)
-            while DispatchTime.now().uptimeNanoseconds < end && locations.count < 64 {
+            while DispatchTime.now().uptimeNanoseconds < end && locations.count < 96 {
                 try Task.checkCancellation()
                 var descriptor = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
                 guard Darwin.poll(&descriptor, 1, 100) > 0, (descriptor.revents & Int16(POLLIN)) != 0 else { continue }
@@ -126,30 +147,21 @@ enum UPnPDiscovery {
                     }
                 }
                 let source = UInt32(bigEndian: sender.sin_addr.s_addr)
-                if count > 0, allowed.contains(source), let url = location(Data(buffer.prefix(count)), sender: source) {
+                if count > 0, isLocalPeer(source, ip: ip, mask: mask),
+                   let url = location(Data(buffer.prefix(count)), sender: source) {
                     locations.insert(url)
                 }
             }
         }
-        #if LIGHTMEDIA_MULTICAST
-        // Only enabled in builds signed with Apple's approved multicast entitlement.
-        var iface = in_addr(s_addr: ip.bigEndian)
-        var ttl: UInt8 = 1
-        _ = setsockopt(fd, IPPROTO_IP, IP_MULTICAST_IF, &iface, socklen_t(MemoryLayout<in_addr>.size))
-        _ = setsockopt(fd, IPPROTO_IP, IP_MULTICAST_TTL, &ttl, socklen_t(MemoryLayout<UInt8>.size))
-        send(0xeffffffa, multicast: true)
+        // Repeat the standard multicast request to tolerate packet loss and
+        // give the first Local Network permission prompt a chance to complete.
+        try sendSearches()
         try receive(seconds: 2.5)
-        if !locations.isEmpty { return Array(locations) }
-        #endif
-        // Unicast needs no restricted entitlement. Target media servers, not every UPnP service.
-        for (index, peer) in peers.enumerated() {
-            try Task.checkCancellation()
-            send(peer, multicast: false)
-            if index % 16 == 15 { usleep(2_000) }
-        }
+        try sendSearches()
         try receive(seconds: 2.5)
         return Array(locations)
     }
+    #endif
 
     private final class NoRedirects: NSObject, URLSessionTaskDelegate {
         func urlSession(_ session: URLSession, task: URLSessionTask,
@@ -193,18 +205,16 @@ enum UPnPDiscovery {
     }
 
     static func discover() async throws -> [UPnPServer] {
+        #if LIGHTMEDIA_MULTICAST
         let (ip, mask) = try wifi()
-        let peers = hosts(ip: ip, mask: mask)
-        let worker = Task.detached(priority: .userInitiated) { try ssdp(ip: ip, peers: peers) }
+        let worker = Task.detached(priority: .userInitiated) { try ssdp(ip: ip, mask: mask) }
         let urls = try await withTaskCancellationHandler(operation: { try await worker.value }, onCancel: { worker.cancel() })
         try Task.checkCancellation()
         let found = await descriptions(urls)
         try Task.checkCancellation()
-        if !found.isEmpty { return unique(found) }
-        // Synology Media Server may not answer unicast SSDP. Try only its known description endpoint.
-        let synology = peers.compactMap { URL(string: "http://\(address($0)):50001/description.xml") }
-        let fallback = await descriptions(synology)
-        try Task.checkCancellation()
-        return unique(fallback)
+        return unique(found)
+        #else
+        throw LibraryError("Automatic UPnP discovery is not enabled in this build. Add a server manually; multicast discovery requires Apple approval.")
+        #endif
     }
 }

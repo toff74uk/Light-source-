@@ -121,10 +121,13 @@ enum UPnPClient {
         }
         if url.path != "" && url.path != "/" { return [url] }
         var urls = [url.appendingPathComponent("description.xml"), url.appendingPathComponent("rootDesc.xml"), url]
-        if url.port == nil, url.scheme == "http", var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) {
-            // Common Synology Media Server endpoint, tried only on the host the user enters.
+        if (url.port == nil || url.port == 50001), url.scheme == "http",
+           var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+            // Compatibility shortcuts only for a host the user explicitly enters.
             parts.port = 50001
             parts.path = "/description.xml"
+            if let legacy = parts.url, !urls.contains(legacy) { urls.insert(legacy, at: 0) }
+            parts.path = "/desc/device.xml"
             if let synology = parts.url { urls.insert(synology, at: 0) }
         }
         return urls
