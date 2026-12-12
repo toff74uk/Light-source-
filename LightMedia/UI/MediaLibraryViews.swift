@@ -92,7 +92,7 @@ class MediaListView: UIView, UITableViewDataSource, UITableViewDelegate {
 }
 
 final class MediaServersViewController: PageViewController {
-    override var pageTitle: String { "Add server (UPnP)" }
+    override var pageTitle: String { "Network servers" }
     override var pageSubtitle: String { "Find media servers on your Wi-Fi, then browse them in My Music or My Videos." }
     private let list = MediaListView()
     private var connection: Task<Void, Never>?
@@ -101,6 +101,7 @@ final class MediaServersViewController: PageViewController {
     private var searching = false
     private var hasSearched = false
     private var discovered: [UPnPServer] = []
+    private var advertised: [BonjourServer] = []
     private var searchMessage = ""
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -120,7 +121,7 @@ final class MediaServersViewController: PageViewController {
     private func reload() {
         let servers = MediaServers.all()
         if busy { list.hint.text = "Connecting to your media server…" }
-        else if searching { list.hint.text = "Searching your Wi-Fi for UPnP media servers…" }
+        else if searching { list.hint.text = "Searching Wi-Fi for media and file servers…" }
         else if !searchMessage.isEmpty { list.hint.text = searchMessage }
         else { list.hint.text = "Search your network or enter a server address manually." }
         list.buttons.first?.isEnabled = !busy && !searching
@@ -139,22 +140,38 @@ final class MediaServersViewController: PageViewController {
                 subtitle: (saved == nil ? "Found · tap to add · " : "New address · tap to reconnect · ") + (server.descriptionURL.host ?? "UPnP"),
                 icon: "wifi", action: { [weak self] in self?.saveDiscovered(server) })
         }
+        list.rows += advertised.map { candidate in
+            MediaListView.Row(title: candidate.name,
+                subtitle: candidate.kind.title + " · Bonjour · " + candidate.host,
+                icon: "wifi", action: { [weak self] in self?.selectAdvertisement(candidate) })
+        }
+    }
+    private func selectAdvertisement(_ candidate: BonjourServer) {
+        guard !busy, let url = candidate.rootURL else { return }
+        if candidate.kind == .upnp {
+            if searching { stopSearch() }
+            connect(url.absoluteString, replacing: nil)
+        } else {
+            let detail = candidate.kind == .smb
+                ? "Open My Music or My Videos to play a known guest-accessible file URL. For password-protected shares, use the iPhone Files app for now."
+                : "Open My Music or My Videos to play a known anonymous FTP file URL. FTP is unencrypted; do not enter passwords."
+            Ui.message(self, title: candidate.name, message: url.absoluteString + "\n\n" + detail)
+        }
     }
     private func stopSearch() {
         discovery?.cancel(); discovery = nil; searching = false
     }
     private func searchNetwork() {
         guard !busy, !searching else { return }
-        hasSearched = true; searching = true; discovered = []; searchMessage = ""; reload()
+        hasSearched = true; searching = true; discovered = []; advertised = []; searchMessage = ""; reload()
         discovery = Task { [weak self] in
             do {
-                let results = try await UPnPDiscovery.discover()
+                let results = try await NetworkDiscovery.discover()
                 try Task.checkCancellation()
                 guard let self = self else { return }
-                self.discovered = results
-                self.searchMessage = results.isEmpty
-                    ? "No media servers found. Enable DLNA, allow Local Network access and search again, or add manually."
-                    : "\(results.count) media server\(results.count == 1 ? "" : "s") found · tap to add; saved servers stay available."
+                self.discovered = results.upnp
+                self.advertised = results.bonjour
+                self.searchMessage = results.message
                 self.searching = false; self.reload()
             } catch is CancellationError { return }
             catch {
@@ -259,6 +276,7 @@ final class UPnPBrowserView: MediaListView {
     private var searching = false
     private var hasSearched = false
     private var discovered: [UPnPServer] = []
+    private var advertised: [BonjourServer] = []
     private var searchMessage = ""
     init(host: UIViewController, type: LibraryMediaType, onSettings: @escaping () -> Void, onPlay: @escaping (MediaItem) -> Void) {
         self.host = host; self.type = type; self.onPlay = onPlay; self.onSettings = onSettings
@@ -300,17 +318,16 @@ final class UPnPBrowserView: MediaListView {
     }
     private func searchNetwork() {
         guard server == nil, !searching else { return }
-        hasSearched = true; searching = true; discovered = []; searchMessage = ""
+        hasSearched = true; searching = true; discovered = []; advertised = []; searchMessage = ""
         renderServers()
         discovery = Task { [weak self] in
             do {
-                let results = try await UPnPDiscovery.discover()
+                let results = try await NetworkDiscovery.discover()
                 try Task.checkCancellation()
                 guard let self = self, self.server == nil else { return }
-                self.discovered = results
-                self.searchMessage = results.isEmpty
-                    ? "No servers found. Check Wi-Fi, DLNA and Local Network permission, or add manually."
-                    : "\(results.count) media server\(results.count == 1 ? "" : "s") found · tap to open."
+                self.discovered = results.upnp
+                self.advertised = results.bonjour
+                self.searchMessage = results.message
                 self.searching = false
                 self.discovery = nil
                 self.renderServers()
@@ -333,7 +350,7 @@ final class UPnPBrowserView: MediaListView {
         func matches(_ a: UPnPServer, _ b: UPnPServer) -> Bool {
             a.id == b.id || a.descriptionURL == b.descriptionURL
         }
-        if searching { hint.text = "Searching your Wi-Fi for UPnP media servers…" }
+        if searching { hint.text = "Searching Wi-Fi for media and file servers…" }
         else if !searchMessage.isEmpty { hint.text = searchMessage }
         else { hint.text = "Choose a server or tap Find servers. Use ＋ Server to add manually." }
         rows = saved.map { old in
@@ -351,6 +368,51 @@ final class UPnPBrowserView: MediaListView {
         }.map { candidate in
             Row(title: candidate.name, subtitle: "Found on Wi-Fi · tap to open · " + (candidate.descriptionURL.host ?? "UPnP"),
                 icon: "wifi", action: { [weak self] in self?.openServer(candidate) })
+        }
+        rows += advertised.map { candidate in
+            Row(title: candidate.name, subtitle: candidate.kind.title + " · Bonjour · " + candidate.host,
+                icon: "wifi", action: { [weak self] in self?.openAdvertisement(candidate) })
+        }
+    }
+    private func openAdvertisement(_ candidate: BonjourServer) {
+        guard let host = host, let url = candidate.rootURL, !searching else { return }
+        if candidate.kind == .upnp {
+            searching = true
+            searchMessage = ""
+            renderServers()
+            discovery = Task { [weak self] in
+                do {
+                    let selected = try await UPnPClient.connect(url.absoluteString)
+                    try Task.checkCancellation()
+                    guard let self = self, self.server == nil else { return }
+                    self.searching = false
+                    self.openServer(selected)
+                } catch {
+                    guard !Task.isCancelled, let self = self else { return }
+                    self.searching = false
+                    self.searchMessage = "Found UPnP advertisement, but could not resolve its media description. Try ＋ Server with the exact description URL."
+                    self.renderServers()
+                }
+            }
+            return
+        }
+        // Guest/anonymous file playback via the existing VLCKit player. Do not
+        // accept credentials in URLs (media URLs may be stored in local history).
+        let help = candidate.kind == .smb
+            ? "Enter the full guest-accessible file URL, including the share and filename. Password-protected browsing is not supported yet."
+            : "Enter the full anonymous FTP file URL. FTP is unencrypted; never enter a password."
+        Ui.input(host, title: candidate.kind.title + " · " + candidate.name, text: url.absoluteString,
+                 placeholder: help, ok: "Play file") { [weak self, weak host] input in
+            guard let self = self, let host = host else { return }
+            guard let file = candidate.mediaURL(input) else {
+                Ui.message(host, title: "Invalid file URL", message: help)
+                return
+            }
+            let item = MediaItem(kind: self.type == .music ? .AUDIO : .MOVIE,
+                id: "network:\(file.absoluteString)", name: file.lastPathComponent,
+                category: candidate.name, image: "", plot: "", ext: file.pathExtension,
+                seriesId: "", sourceURL: file.absoluteString)
+            self.onPlay(item)
         }
     }
     private func openServer(_ selected: UPnPServer) {

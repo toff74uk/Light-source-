@@ -927,7 +927,7 @@ final class MainViewController: BaseViewController, UITableViewDataSource, UITab
     }
 
     private func mediaLibrary(_ type: LibraryMediaType) {
-        begin(type == .music ? "My Music" : "My Videos", "Your UPnP media library")
+        begin(type == .music ? "My Music" : "My Videos", "Your local network media library")
         let list = UPnPBrowserView(host: self, type: type, onSettings: { [weak self] in
             self?.open(MediaServersViewController())
         }, onPlay: { [weak self] item in self?.play(item, restart: false) })
@@ -954,7 +954,7 @@ final class MainViewController: BaseViewController, UITableViewDataSource, UITab
         }
         tiles.add("Screensaver", glyph: "moon") { [weak self] in self?.open(ScreensaverSettingsViewController()) }
         tiles.add("Account", glyph: "profile") { [weak self] in self?.accountSettings() }
-        tiles.add("Add server (UPnP)", glyph: "folder") { [weak self] in self?.open(MediaServersViewController()) }
+        tiles.add("Network servers", glyph: "folder") { [weak self] in self?.open(MediaServersViewController()) }
         tiles.add("Watch history", glyph: "trash") { [weak self] in
             guard let self = self else { return }
             Ui.confirm(self, title: "Clear watch history?", message: "Remove saved playback positions for this account?", ok: "Clear") { [weak self] in

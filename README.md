@@ -1,6 +1,22 @@
 # Light Media for iOS
 
-## Network media discovery (3.15)
+## Network media discovery (3.16)
+
+Bonjour discovery is available without the multicast entitlement for the declared
+SMB, FTP and UPnP service types. Open My Music, My Videos or Settings → Network
+servers to see advertised services by protocol and hostname. Only services
+actually advertised via Bonjour are found; not every SMB, FTP or DLNA server
+advertises itself. Bonjour uses Apple's system Network.framework browsing and
+DNS-SD resolution, not host scanning. No credentials are read from TXT records.
+
+SMB/FTP entries support entering a known guest/anonymous file URL for playback
+through the existing VLCKit player. This is not full share/folder browsing or
+password-protected access. Do not enter credentials in URLs. FTP is unencrypted;
+prefer SMB or UPnP on a trusted LAN. Real-device playback and discovery tests are
+required before release. Bonjour-advertised UPnP endpoints can be tried on
+selection; ordinary DLNA discovery still requires multicast approval.
+
+### UPnP SSDP discovery
 
 My Music, My Videos and Settings → Add server (UPnP) discover compatible media
 servers when opened, or when the user taps Find servers / Search network.
@@ -9,9 +25,8 @@ Discovery uses standard multicast SSDP on the current private IPv4 Wi-Fi subnet,
 requests MediaServer, ContentDirectory and ssdp:all, and validates that devices
 expose a UPnP ContentDirectory service. It does not sweep addresses or ports,
 send discovery data off the LAN, or add servers without user selection.
-Non-media UPnP devices are not listed merely because they respond. SMB and FTP
-browsing are separate protocols and not implemented by this change. IPv6-only
-networks are not yet supported. Manual address entry remains available.
+Non-media UPnP devices are not listed merely because they respond. SSDP discovery
+is currently IPv4-only. Manual UPnP address entry remains available.
 
 ### Apple multicast approval (required for automatic discovery on iOS)
 
@@ -28,8 +43,8 @@ ensure the signing profiles include it.
 GitHub Actions → Build iPhone app → Run workflow: tick TestFlight and
 "Enable multicast (only after Apple approves this App ID)". The workflow then
 adds the approved entitlement and compiles the multicast implementation. The
-default signed build deliberately does not use multicast, and shows an explicit
-manual-entry message. The unsigned CI check compiles the multicast code even
+default signed build deliberately does not use raw SSDP multicast; Bonjour
+discovery and manual connections remain available. The unsigned CI check compiles the multicast code even
 before approval. Never bypass Apple's entitlement requirements.
 
 ### Release checklist (not yet an App Store submission)

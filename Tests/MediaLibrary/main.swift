@@ -73,3 +73,15 @@ expect(UPnPDiscovery.location(ssdpResponse("http://nas.local:50001/desc/device.x
 expect(UPnPDiscovery.location(ssdpResponse("http://example.com/description.xml"), sender: wifiIP) == nil, "Reject external DNS names")
 expect(UPnPDiscovery.unique([server, relativeServer]).count == 1, "Deduplicate media server identity")
 print("UPnP discovery parser, subnet bounds and deduplication checks passed.")
+
+let smbBonjour = BonjourServer(name: "Media share", kind: .smb, host: "NAS.local.", port: 445)!
+expect(smbBonjour.host == "nas.local", "Normalize Bonjour hostname")
+expect(smbBonjour.mediaURL("smb://nas.local/Movies/Film%20One.mkv") != nil, "Guest file URL")
+expect(smbBonjour.mediaURL("smb://user:pass@nas.local/Movies/Film.mkv") == nil, "Reject URL credentials")
+expect(smbBonjour.mediaURL("smb://other.local/Movies/Film.mkv") == nil, "Reject other host")
+expect(smbBonjour.mediaURL("smb://nas.local:446/Movies/Film.mkv") == nil, "Reject different port")
+expect(smbBonjour.mediaURL("smb://nas.local/Movies/") == nil, "Reject directory")
+expect(smbBonjour.mediaURL("smb://nas.local/Movies/../Film.mkv") == nil, "Reject path traversal")
+expect(BonjourServer(name: "External", kind: .ftp, host: "example.com", port: 21) == nil, "Only local DNS-SD hosts")
+expect(BonjourKind.allCases.map(\.serviceType) == ["_smb._tcp", "_ftp._tcp", "_upnp._tcp"], "Explicit Bonjour types")
+print("Bonjour service and direct-file URL checks passed.")
