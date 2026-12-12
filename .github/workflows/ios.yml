@@ -1,7 +1,8 @@
 name: Build iPhone app
 
 # Every push compiles the app, which needs no Apple account.
-# "Run workflow" (manual) also signs it and sends it to TestFlight.
+# Manual dispatch signs and uploads. One explicitly requested 3.16 release commit
+# on main also uploads, without the restricted multicast entitlement.
 on:
   push:
     branches: ["**"]
@@ -77,7 +78,10 @@ jobs:
   testflight:
     name: Sign and upload to TestFlight
     needs: compile
-    if: github.event_name == 'workflow_dispatch' && inputs.testflight
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.testflight) ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+       github.event.head_commit.message == 'Release Light Media 3.16 to TestFlight (Bonjour only)')
     runs-on: macos-15-intel
     timeout-minutes: 60
     env:
