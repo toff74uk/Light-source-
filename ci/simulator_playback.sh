@@ -26,9 +26,13 @@ for i in {1..110}; do
     if [[ -e "$folder/movie" && ! -e playback-check/video.png ]]; then
         xcrun simctl io "$DEVICE" screenshot playback-check/video.png
     fi
+    for name in music settings appearance; do
+        if [[ -e "$folder/$name" && ! -e "playback-check/$name.png" ]]; then
+            xcrun simctl io "$DEVICE" screenshot "playback-check/$name.png"
+        fi
+    done
     if [[ -e "$folder/passed" ]]; then
         cat "$folder/passed"
-        xcrun simctl io "$DEVICE" screenshot playback-check/music.png
         exit 0
     fi
     sleep 1

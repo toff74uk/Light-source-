@@ -2,9 +2,14 @@
 
 ## 3.17 · iPhone playback and saved folders
 
+The top settings row matches Light Retro. Open Appearance, Profiles, Customise browsing, Screensaver or Folder setup in the same order. The next three tiles cover playback, your account and watch history. Updates and About are last. Save & Exit returns to the previous section if it is still visible.
+
+Appearance uses the same swatches as Light Retro. It previews the theme, suggests clearer text and lets you move the navigation to the right for left-handed use. Save commits the draft. Cancel discards it. Screensaver timing applies immediately. A Media profile is still a saved copy of your preferences. Loading one does not change your provider login.
+
+
 * **Saved folders.** In My Music or My Videos, open a UPnP folder and use Folders to save it. Choose a different start folder in each section. A saved location opens directly without waiting for multicast discovery. If a server moves, reconnect it. This works with an existing server even when discovery is unavailable.
 * **Music queue.** Hold a track, choose Play from here, then Queue to jump to another track, shuffle or repeat. The list follows the loaded, filtered folder in server order. Load additional pages first if you want to include them. Previous restarts after three seconds. The queue lasts for this session. A single tap still plays one item.
-* **Player.** Double-tap the left or right side of seekable media for ten seconds back or ahead. Double-tap the centre to pause or resume. In live TV the whole surface toggles play/pause on a double tap. A single tap still shows controls. Preview and full screen share the same player.
+* **Player.** Double-tap the left or right side of seekable media to jump back or ahead. Change the ten-second default in Settings → Playback. Double-tap the centre to pause or resume. In live TV the whole surface toggles play/pause on a double tap. A single tap still shows controls. Preview and full screen share the same player.
 * **Compatibility.** Automatic mode chooses between AVPlayer and the existing MobileVLCKit. It can retry a compatible alternate engine or the provider's other live format after a failure. Automatic recovery is bounded. Manual selection is per item. The route under the title identifies the engine and the file or stream type, not the detected video codec. Use playback settings for details or a manual switch. Audio and subtitle timing adjustments are available under VLC. For servers offering multiple resources, hold the file for alternatives.
 * Seeking depends on source support. The app does not transcode or remove DRM. Remote servers, device hardware, bandwidth and individual tracks can still limit playback. Existing provider logins, multicast entitlement settings and Apple signing choices are unchanged.
 
@@ -13,8 +18,7 @@ Before release, try a seekable MP4, a multi-track MKV, an HLS channel and a mult
 ## Network media discovery (3.16)
 
 Bonjour discovery is available without the multicast entitlement for the declared
-SMB, FTP and UPnP service types. Open My Music, My Videos or Settings → Network
-servers to see advertised services by protocol and hostname. Only services
+SMB, FTP and UPnP service types. Open My Music, My Videos or Settings → Folder setup to see advertised services by protocol and hostname. Only services
 actually advertised via Bonjour are found; not every SMB, FTP or DLNA server
 advertises itself. Bonjour uses Apple's system Network.framework browsing and
 DNS-SD resolution, not host scanning. No credentials are read from TXT records.

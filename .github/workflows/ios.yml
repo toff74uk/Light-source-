@@ -52,7 +52,7 @@ jobs:
           swiftc LightMedia/Playback/TrackOrder.swift Tests/TrackOrder/main.swift -o "$RUNNER_TEMP/queue-tests"
           "$RUNNER_TEMP/queue-tests"
       - name: Install XcodeGen
-        run: brew install xcodegen
+        run: HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
       - name: Generate the Xcode project
         run: |
           xcodegen generate

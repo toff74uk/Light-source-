@@ -98,8 +98,8 @@ class MediaListView: UIView, UITableViewDataSource, UITableViewDelegate {
 }
 
 final class MediaServersViewController: PageViewController {
-    override var pageTitle: String { "Network servers" }
-    override var pageSubtitle: String { "Find media servers on your Wi-Fi, then browse them in My Music or My Videos." }
+    override var pageTitle: String { "Folder setup" }
+    override var pageSubtitle: String { "Add a network server, then open Folders in My Music or My Videos to choose where to start." }
     private let list = MediaListView()
     private var connection: Task<Void, Never>?
     private var discovery: Task<Void, Never>?

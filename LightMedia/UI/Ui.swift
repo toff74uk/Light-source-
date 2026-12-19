@@ -527,7 +527,7 @@ class PageViewController: BaseViewController {
         brand.frame = CGRect(x: r.minX, y: r.minY, width: 96, height: Ui.header)
         let backWidth: CGFloat = showsBack ? 84 : 0
         titleLabel.frame = CGRect(x: brand.frame.maxX + 12, y: r.minY, width: r.width - 96 - 20 - backWidth, height: Ui.header)
-        backButton.frame = CGRect(x: r.maxX - 84, y: r.minY + 5, width: 84, height: 34)
+        backButton.frame = CGRect(x: r.maxX - 84, y: r.minY, width: 84, height: 44)
         let statusHeight: CGFloat = (statusLabel.text ?? "").isEmpty ? 0 : 34
         statusLabel.frame = CGRect(x: r.minX, y: r.minY + Ui.header, width: r.width, height: statusHeight)
         content.frame = CGRect(x: r.minX, y: statusLabel.frame.maxY + 2, width: r.width, height: r.maxY - statusLabel.frame.maxY - 2)

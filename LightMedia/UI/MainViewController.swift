@@ -29,6 +29,9 @@ final class MainViewController: BaseViewController, UITableViewDataSource, UITab
 
     // Browsing state
     private var section = "Live TV"
+    private var settingsReturn = "Live TV"
+    private var selectedSetting = MediaSetting.appearance
+    private var navigationOnRight = PlayerPreferences.handsLeft
     private var category = ""
     private var query = ""
     private var detailReturn = "Live TV"
@@ -95,7 +98,7 @@ final class MainViewController: BaseViewController, UITableViewDataSource, UITab
         super.viewWillAppear(animated)
         foreground = true
         Ui.load()
-        if appliedTheme != Ui.themeKey || profileRevision != Profiles.revision() || sectionsRevision != MainSections.revision() {
+        if navigationOnRight != PlayerPreferences.handsLeft || appliedTheme != Ui.themeKey || profileRevision != Profiles.revision() || sectionsRevision != MainSections.revision() {
             markThemeApplied()
             let target = MainSections.enabled(section) ? section : MainSections.first()
             buildChrome()
@@ -128,11 +131,13 @@ final class MainViewController: BaseViewController, UITableViewDataSource, UITab
     @objc private func sessionChanged() {
         UIApplication.shared.isIdleTimerDisabled = PlaybackSession.shared.active && PlaybackSession.shared.wantsPlay
         IdleMonitor.shared.reset()
+        if section == "Settings" { view.setNeedsLayout() }
     }
 
     // MARK: chrome
 
     private func buildChrome() {
+        navigationOnRight = PlayerPreferences.handsLeft
         profileRevision = Profiles.revision()
         sectionsRevision = MainSections.revision()
         clockTimer?.invalidate()
@@ -214,6 +219,25 @@ final class MainViewController: BaseViewController, UITableViewDataSource, UITab
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let r = pageRect
+        let settingsHome = section == "Settings" && !accountPage
+        menuScroll.isHidden = settingsHome
+        programmePlot.isHidden = settingsHome
+        pageLabel.isHidden = settingsHome
+        clock.isHidden = settingsHome
+        if settingsHome {
+            let frame = view.bounds.inset(by: view.safeAreaInsets).insetBy(dx: 14, dy: 10)
+            let hasPreview = PlaybackSession.shared.active
+            let header: CGFloat = hasPreview ? 74 : 54
+            preview.isHidden = !hasPreview
+            preview.frame = CGRect(x: frame.maxX - 132, y: frame.minY, width: 132, height: 74)
+            logo.frame = CGRect(x: frame.minX, y: frame.minY, width: 100, height: 54)
+            let left = logo.frame.maxX + 24
+            let width = max(0, frame.maxX - left - (hasPreview ? 144 : 0))
+            programmeTitle.frame = CGRect(x: left, y: frame.minY + 3, width: width, height: 28)
+            programmeInfo.frame = CGRect(x: left, y: frame.minY + 32, width: width, height: 18)
+            body.frame = CGRect(x: frame.minX, y: frame.minY + header + 8, width: frame.width, height: max(0, frame.height - header - 8))
+            return
+        }
         let previewWidth = LivePreviewView.phoneWidth(screenWidth: r.width + 16, screenHeight: view.bounds.height)
         let previewHeight = (previewWidth * 9 / 16).rounded()
         let headerHeight = max(104, previewHeight + 8)
@@ -251,16 +275,17 @@ final class MainViewController: BaseViewController, UITableViewDataSource, UITab
         let rootTop = r.minY + headerHeight
         let footerTop = r.maxY - 40
         let navGap: CGFloat = liveLayout ? 46 : 30
-        menuScroll.frame = CGRect(x: r.minX, y: rootTop + navGap, width: 94, height: max(0, footerTop - rootTop - navGap))
+        menuScroll.frame = CGRect(x: navigationOnRight ? r.maxX - 94 : r.minX, y: rootTop + navGap, width: 94, height: max(0, footerTop - rootTop - navGap))
         menuGeometry = RowGeometry(viewport: menuScroll.bounds.height, preferred: Ui.row, extra: headerExtra)
         for (n, b) in menuButtons.enumerated() {
             b.frame = CGRect(x: 0, y: CGFloat(n) * menuGeometry.pitch, width: 94, height: menuGeometry.rowHeight)
         }
         menuScroll.contentSize = CGSize(width: 94, height: max(0, CGFloat(menuButtons.count) * menuGeometry.pitch - Ui.gap))
 
-        body.frame = CGRect(x: heroX, y: rootTop, width: r.maxX - heroX, height: max(0, footerTop - rootTop))
+        let bodyX = navigationOnRight ? r.minX : heroX
+        body.frame = CGRect(x: bodyX, y: rootTop, width: r.maxX - heroX, height: max(0, footerTop - rootTop))
 
-        let nextX = r.maxX - 100
+        let nextX = body.frame.maxX - 100
         pageNext.frame = CGRect(x: nextX, y: footerTop, width: 100, height: 24)
         clock.frame = CGRect(x: nextX, y: footerTop + 24, width: 100, height: 16)
         var x = nextX
@@ -270,7 +295,7 @@ final class MainViewController: BaseViewController, UITableViewDataSource, UITab
         }
         x -= 100
         pagePrevious.frame = CGRect(x: x, y: footerTop, width: 98, height: 24)
-        pageLabel.frame = CGRect(x: heroX, y: footerTop, width: max(0, x - heroX - 8), height: 28)
+        pageLabel.frame = CGRect(x: bodyX, y: footerTop, width: max(0, x - bodyX - 8), height: 28)
     }
 
     // MARK: navigation
@@ -294,6 +319,7 @@ final class MainViewController: BaseViewController, UITableViewDataSource, UITab
         category = store.prefs.string(key + ".category", "")
         query = store.prefs.string(key + ".query", "")
         returnIndex = store.prefs.int(key + ".index", 0)
+        if target == "Settings", section != "Settings" { settingsReturn = section }
         section = target
         navigationReady = true
         switch target {
@@ -321,6 +347,7 @@ final class MainViewController: BaseViewController, UITableViewDataSource, UITab
         searchButton.isHidden = true
         preview.isHidden = false
         heroArtwork.isHidden = true
+        programmeTitle.font = title == "Settings" ? .systemFont(ofSize: 22, weight: .bold) : Ui.font(18)
         programmeTitle.text = title
         programmeInfo.text = caption
         programmePlot.text = ""
@@ -342,6 +369,9 @@ final class MainViewController: BaseViewController, UITableViewDataSource, UITab
         body.removeAllSubviews()
         body.onLayout = nil
         for b in menuButtons { b.isSelected = b.accessibilityIdentifier == section }
+        if let selected = menuButtons.first(where: { $0.isSelected }) {
+            menuScroll.scrollRectToVisible(selected.frame, animated: false)
+        }
         view.setNeedsLayout()
     }
 
@@ -418,9 +448,11 @@ final class MainViewController: BaseViewController, UITableViewDataSource, UITab
         body.onLayout = { [weak self] pane in
             guard let self = self else { return }
             let rail: CGFloat = 136
+            let railX = self.navigationOnRight ? max(0, pane.bounds.width - rail + 12) : 0
+            let contentX: CGFloat = self.navigationOnRight ? 0 : rail
             let labelHeight: CGFloat = live ? 46 : 30
-            railLabel.frame = CGRect(x: 10, y: 0, width: rail - 22, height: labelHeight)
-            let tableFrame = CGRect(x: 0, y: labelHeight, width: rail - 12, height: max(0, pane.bounds.height - labelHeight))
+            railLabel.frame = CGRect(x: railX + 10, y: 0, width: rail - 22, height: labelHeight)
+            let tableFrame = CGRect(x: railX, y: labelHeight, width: rail - 12, height: max(0, pane.bounds.height - labelHeight))
             if table.frame != tableFrame {
                 table.frame = tableFrame
                 self.categoryGeometry = RowGeometry(viewport: tableFrame.height, preferred: Ui.row, extra: self.headerExtra)
@@ -428,8 +460,8 @@ final class MainViewController: BaseViewController, UITableViewDataSource, UITab
                 table.reloadData()
             }
             let top: CGFloat = live ? 0 : 30
-            titles.frame = CGRect(x: rail, y: 0, width: pane.bounds.width - rail, height: 30)
-            results.frame = CGRect(x: rail, y: top, width: max(0, pane.bounds.width - rail), height: max(0, pane.bounds.height - top))
+            titles.frame = CGRect(x: contentX, y: 0, width: pane.bounds.width - rail, height: 30)
+            results.frame = CGRect(x: contentX, y: top, width: max(0, pane.bounds.width - rail), height: max(0, pane.bounds.height - top))
         }
         body.setNeedsLayout()
         body.layoutIfNeeded()
@@ -611,16 +643,19 @@ final class MainViewController: BaseViewController, UITableViewDataSource, UITab
         body.addSubview(titles)
         body.addSubview(results)
         resultsPane = results
+        let onRight = navigationOnRight
         body.onLayout = { pane in
             let rail: CGFloat = 106
-            label.frame = CGRect(x: 10, y: 0, width: rail - 22, height: 30)
+            let railX = onRight ? max(0, pane.bounds.width - rail + 12) : 0
+            let contentX: CGFloat = onRight ? 0 : rail
+            label.frame = CGRect(x: railX + 10, y: 0, width: rail - 22, height: 30)
             var y: CGFloat = 30
             for b in railButtons {
-                b.frame = CGRect(x: 0, y: y, width: rail - 12, height: 40)
+                b.frame = CGRect(x: railX, y: y, width: rail - 12, height: 40)
                 y += 44
             }
-            titles.frame = CGRect(x: rail, y: 0, width: max(0, pane.bounds.width - rail), height: 30)
-            results.frame = CGRect(x: rail, y: 30, width: max(0, pane.bounds.width - rail), height: max(0, pane.bounds.height - 30))
+            titles.frame = CGRect(x: contentX, y: 0, width: max(0, pane.bounds.width - rail), height: 30)
+            results.frame = CGRect(x: contentX, y: 30, width: max(0, pane.bounds.width - rail), height: max(0, pane.bounds.height - 30))
         }
         body.setNeedsLayout()
         body.layoutIfNeeded()
@@ -943,36 +978,82 @@ final class MainViewController: BaseViewController, UITableViewDataSource, UITab
         body.onLayout = { pane in list.frame = pane.bounds }
     }
 
-    private func menuHeader(_ title: String, _ description: String) {
-        begin(title, description)
-        programmePlot.text = "Choose a tile to open it."
+    private var version: String {
+        let info = Bundle.main.infoDictionary
+        return (info?["CFBundleShortVersionString"] as? String ?? "3.17") + " (" + (info?["CFBundleVersion"] as? String ?? "1") + ")"
     }
 
     private func settings() {
-        menuHeader("Settings", "Light Media · v" + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "3.12"))
-        let tiles = TileBoardView(heading: "SETTINGS")
-        tiles.extra = headerExtra
-        tiles.rail("All settings", selected: true) {}
-        tiles.rail("Account", selected: false) { [weak self] in self?.accountSettings() }
-        tiles.add("Appearance", glyph: "appearance") { [weak self] in self?.open(AppearanceViewController()) }
-        tiles.add("Profiles", glyph: "profile") { [weak self] in self?.open(ProfilesViewController()) }
-        tiles.add("Customise browsing", glyph: "search") { [weak self] in
-            self?.browsingEdited = true
-            self?.open(CustomiseViewController())
+        begin("Settings", "Light Media  ·  " + version)
+        let sections = MainSections.visible().filter { $0 != "Settings" }
+        let tiles = SettingsBoard(selection: selectedSetting, allowExit: !sections.isEmpty)
+        tiles.onSelect = { [weak self] destination in
+            self?.selectedSetting = destination
+            self?.chooseSetting(destination)
         }
-        tiles.add("Screensaver", glyph: "moon") { [weak self] in self?.open(ScreensaverSettingsViewController()) }
-        tiles.add("Account", glyph: "profile") { [weak self] in self?.accountSettings() }
-        tiles.add("Network servers", glyph: "folder") { [weak self] in self?.open(MediaServersViewController()) }
-        tiles.add("Watch history", glyph: "trash") { [weak self] in
-            guard let self = self else { return }
-            Ui.confirm(self, title: "Clear watch history?", message: "Remove saved playback positions for this account?", ok: "Clear") { [weak self] in
-                self?.store.clearHistory()
-                Ui.toast("Watch history cleared")
-            }
+        tiles.onExit = { [weak self] in
+            guard let self = self, let first = sections.first else { return }
+            Prefs.flushAll()
+            self.navigate(sections.contains(self.settingsReturn) ? self.settingsReturn : first)
         }
         body.addSubview(tiles)
         body.onLayout = { pane in tiles.frame = pane.bounds }
         body.setNeedsLayout()
+    }
+
+    private func chooseSetting(_ destination: MediaSetting) {
+        switch destination {
+        case .appearance: open(AppearanceViewController())
+        case .profiles: open(ProfilesViewController())
+        case .browsing:
+            browsingEdited = true
+            open(CustomiseViewController())
+        case .screensaver: open(ScreensaverSettingsViewController())
+        case .folders: open(MediaServersViewController())
+        case .account: accountSettings()
+        case .playback: playbackSettings()
+        case .history:
+            Ui.confirm(self, title: "Clear watch history?", message: "Remove saved playback positions for this account?", ok: "Clear") { [weak self] in
+                self?.store.clearHistory()
+                Ui.toast("Watch history cleared")
+            }
+        case .updates:
+            Ui.choose(self, title: "Updates", items: ["Open TestFlight", "Build status on GitHub"]) { index in
+                let address = index == 0 ? "itms-beta://" : "https://github.com/toff74uk/Light-source-/actions"
+                if let url = URL(string: address) {
+                    UIApplication.shared.open(url) { opened in
+                        if !opened { Ui.toast("Install TestFlight to check for beta updates.") }
+                    }
+                }
+            }
+        case .about:
+            Ui.message(self, title: "Light Media  ·  " + version,
+                       message: "iPhone playback uses Apple AVPlayer and MobileVLCKit. During playback, open Settings to change the engine, choose tracks or check stream details.\n\nTo save a NAS shortcut, open a folder in My Music or My Videos and choose Folders. Each library can have its own start folder.")
+        }
+    }
+
+    private func playbackSettings() {
+        var rows = ["Double-tap skip  ·  " + String(PlayerPreferences.skip) + " seconds", "Restart playback"]
+        if provider != nil { rows.append("Live stream format  ·  " + store.liveFormat.uppercased()) }
+        let picker = Ui.choose(self, title: "Playback", items: rows) { [weak self] selection in
+            guard let self = self else { return }
+            switch selection {
+            case 0:
+                let choices = PlayerPreferences.steps
+                Ui.choose(self, title: "Double-tap skip", items: choices.map { String($0) + " seconds" },
+                          selected: choices.firstIndex(of: PlayerPreferences.skip)) { PlayerPreferences.skip = choices[$0] }
+            case 1: self.restartVideo()
+            default:
+                let values = ["m3u8", "ts"]
+                Ui.choose(self, title: "Preferred live stream format", items: ["HLS (M3U8)", "MPEG-TS"],
+                          selected: values.firstIndex(of: self.store.liveFormat)) { [weak self] index in
+                    guard let self = self, self.store.liveFormat != values[index] else { return }
+                    self.store.liveFormat = values[index]
+                    if PlaybackSession.shared.item?.kind == .LIVE { self.restartVideo() }
+                }
+            }
+        }
+        picker.note = "Double-tap the centre to pause or resume. Use the sides to skip in a film or song. Engine and track choices are in the player."
     }
 
     private func accountSettings() {
@@ -992,22 +1073,12 @@ final class MainViewController: BaseViewController, UITableViewDataSource, UITab
         func add(_ view: UIView, _ height: CGFloat) { form.addSubview(view); rows.append((view, height)) }
         func hint(_ text: String) -> UILabel { return Ui.label(text, 12, Ui.muted, lines: 0) }
 
-        add(LMButton("‹ Back to Settings") { [weak self] in self?.navigate("Settings") }, 38)
+        add(LMButton("‹ Back to Settings") { [weak self] in self?.navigate("Settings") }, 44)
         var host = ""
         if let p = provider { host = URLComponents(string: p.credentials.server)?.host ?? "" }
         add(Ui.label(provider == nil ? "You are using the demo catalogue." : "Connected to " + host, 16, nil, lines: 1), 28)
-        add(LMButton("Restart playback") { [weak self] in self?.restartVideo() }, 42)
 
         if provider != nil {
-            let format = LMButton("Live stream format: " + store.liveFormat.uppercased())
-            format.action = { [weak self, weak format] in
-                guard let self = self else { return }
-                self.store.liveFormat = self.store.liveFormat == "m3u8" ? "ts" : "m3u8"
-                format?.title = "Live stream format: " + self.store.liveFormat.uppercased()
-                if PlaybackSession.shared.item?.kind == .LIVE { self.restartVideo() }
-            }
-            add(format, 42)
-            add(hint("If a live channel will not play, try the other format."), 20)
             add(LMButton("Refresh catalogues") { [weak self] in self?.refreshCatalogues() }, 42)
             add(LMButton("Sign out and use demo") { [weak self] in
                 guard let self = self else { return }

@@ -435,9 +435,10 @@ final class PlayerViewController: BaseViewController {
         let x = tap.location(in: touchLayer).x / max(1, touchLayer.bounds.width)
         let message: String
         if !isLive, session.durationMs > 0, x < 0.36 || x > 0.64 {
-            let delta: Int64 = x < 0.5 ? -10_000 : 10_000
+            let seconds = PlayerPreferences.skip
+            let delta: Int64 = Int64(seconds) * (x < 0.5 ? -1000 : 1000)
             session.seek(to: session.positionMs + delta)
-            message = delta < 0 ? "−10 seconds" : "+10 seconds"
+            message = (delta < 0 ? "−" : "+") + String(seconds) + " seconds"
         } else {
             togglePlay()
             message = session.wantsPlay ? "Play" : "Pause"

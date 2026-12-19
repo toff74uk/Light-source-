@@ -3,185 +3,350 @@ import UIKit
 // MARK: - Appearance
 
 final class AppearanceViewController: PageViewController {
-    static let colours: [UInt32] = [Theme.blue, Theme.pink, Theme.yellow, 0xffef5350, 0xffec407a, 0xffab47bc, 0xff7e57c2,
-        0xff5c6bc0, 0xff42a5f5, 0xff29b6f6, 0xff26c6da, 0xff26a69a, 0xff66bb6a, 0xff9ccc65, 0xffd4e157, 0xffffee58,
-        0xffffca28, 0xffffa726, 0xffff7043, 0xff8d6e63, 0xff78909c, 0xffb0bec5, 0xffeeeeee, 0xff555555, 0xfff8bbd0,
-        0xffe1bee7, 0xffd1c4e9, 0xffbbdefb, 0xffb2ebf2, 0xffb2dfdb, 0xffc8e6c9, 0xffffe0b2]
-    static let names = ["Default Blue", "Retro Pink", "Yellow", "Red", "Rose", "Purple", "Violet", "Indigo", "Sky blue",
-        "Azure", "Cyan", "Teal", "Green", "Lime", "Chartreuse", "Lemon", "Gold", "Orange", "Coral", "Cocoa", "Slate",
-        "Silver", "Pearl", "Charcoal", "Soft rose", "Lavender", "Lilac", "Ice blue", "Ice cyan", "Mint", "Sage", "Peach"]
+    // Keep the names, order and sRGB values in sync with Light Retro.
+    static let colours: [(name: String, value: UInt32)] = [
+        ("Retro orange", 0xffff6025), ("Light blue", 0xff008cda), ("Pink", 0xffffd9e9), ("Yellow", 0xfffff1a6),
+        ("Red", 0xffef5350), ("Rose", 0xffec407a), ("Purple", 0xffab47bc), ("Violet", 0xff7e57c2),
+        ("Indigo", 0xff5c6bc0), ("Sky blue", 0xff42a5f5), ("Azure", 0xff29b6f6), ("Cyan", 0xff26c6da),
+        ("Teal", 0xff26a69a), ("Green", 0xff66bb6a), ("Lime", 0xff9ccc65), ("Chartreuse", 0xffd4e157),
+        ("Lemon", 0xffffee58), ("Gold", 0xffffca28), ("Coral", 0xffff7043), ("Cocoa", 0xff8d6e63),
+        ("Slate", 0xff78909c), ("Silver", 0xffb0bec5), ("Pearl", 0xffeeeeee), ("Charcoal", 0xff555555),
+        ("Soft rose", 0xfff8bbd0), ("Lavender", 0xffe1bee7), ("Lilac", 0xffd1c4e9), ("Ice blue", 0xffbbdefb),
+        ("Ice cyan", 0xffb2ebf2), ("Mint", 0xffb2dfdb), ("Sage", 0xffc8e6c9), ("Peach", 0xffffe0b2)
+    ]
 
-    private var hue = 0.0, saturationValue = 0.0, brightnessValue = 1.0
-    private var black = false
+    /// Adjustments are relative to the swatch. Preserve the exact colour of
+    /// older profiles that only saved the final RGB value.
+    private struct Draft {
+        var swatch = Theme.blue
+        var strength = 100
+        var brightness = 100
+        var dark = false
+        var leftHanded = false
+
+        static func load() -> Draft {
+            let p = Prefs.named("appearance")
+            let theme = Theme.read()
+            var draft = Draft(swatch: UInt32(truncatingIfNeeded: p.long("theme_swatch", Int64(theme.base))),
+                              strength: min(100, max(0, p.int("theme_strength", 100))),
+                              brightness: min(100, max(30, p.int("theme_brightness", 100))),
+                              dark: theme.black, leftHanded: p.bool("left_handed"))
+            if draft.theme.base != theme.base {
+                draft.swatch = theme.base
+                draft.strength = 100
+                draft.brightness = 100
+            }
+            return draft
+        }
+
+        var theme: Theme {
+            let c = Theme.hsv(swatch)
+            let base = Theme.colour(h: c.h, s: c.s * Double(strength) / 100,
+                                    v: c.v * Double(brightness) / 100)
+            return Theme(base: base, black: dark)
+        }
+
+        func save() {
+            theme.save()
+            let p = Prefs.named("appearance")
+            p.putLong("theme_swatch", Int64(swatch))
+            p.putInt("theme_strength", strength)
+            p.putInt("theme_brightness", brightness)
+            p.putBool("left_handed", leftHanded)
+        }
+
+        static func luminance(_ rgb: UInt32) -> Double {
+            func linear(_ value: UInt32) -> Double {
+                let x = Double(value & 255) / 255
+                return x < 0.04045 ? x / 12.92 : pow((x + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * linear(rgb >> 16) + 0.7152 * linear(rgb >> 8) + 0.0722 * linear(rgb)
+        }
+
+        // Compare the weakest pairing, including the darkest selected tile.
+        var contrast: (ratio: Double, preferDark: Bool) {
+            let t = theme
+            let surfaces = [t.base, t.end, t.panel, t.focus, t.active].map(Self.luminance)
+            func weakest(_ colour: UInt32) -> Double {
+                let foreground = Self.luminance(colour)
+                return surfaces.map { (max(foreground, $0) + 0.05) / (min(foreground, $0) + 0.05) }.min() ?? 1
+            }
+            let white = weakest(0xffffffff)
+            let black = weakest(Theme(base: t.base, black: true).text)
+            return (dark ? black : white, black > white)
+        }
+    }
+
+    private var draft = Draft()
     private let scroll = UIScrollView()
-    private var presets: [LMButton] = []
-    private let colourLabel = Ui.label("", 13, nil, lines: 1)
+    private let colourLabel = Ui.label("Brand colour", 16, .white, lines: 1)
+    private let chosenName = Ui.label("", 13, .white, lines: 1)
     private var swatches: [UIButton] = []
-    private let strengthLabel = Ui.label("Colour strength", 12, nil, lines: 1)
-    private let brightnessLabel = Ui.label("Brightness", 12, nil, lines: 1)
-    private let saturation = UISlider()
+    private let strengthLabel = Ui.label("Colour strength", 14, .white, lines: 1)
+    private let brightnessLabel = Ui.label("Brightness", 14, .white, lines: 1)
+    private let strengthValue = Ui.label("", 14, .white, lines: 1)
+    private let brightnessValue = Ui.label("", 14, .white, lines: 1)
+    private let strength = UISlider()
     private let brightness = UISlider()
     private let whiteButton = LMButton("White text")
-    private let blackButton = LMButton("Black text")
-    private let sample = GradientView()
-    private let sampleTitle = Ui.label("Light Media · Live preview", 21, nil, lines: 1)
-    private let sampleHint = Ui.label("Your chosen background, panels and text", 13, nil, lines: 1)
-    private let sampleMenu = UILabel()
-    private let sampleSelected = UILabel()
-    private let sampleBrand = BrandView()
-    private let applyButton = LMButton("Apply")
+    private let darkButton = LMButton("Dark text")
+    private let handedLabel = Ui.label("Left-handed navigation", 14, .white, lines: 1)
+    private let handed = UISwitch()
+    private let resetButton = LMButton("Reset appearance")
     private let cancelButton = LMButton("Cancel")
+    private let saveButton = LMButton("Save")
 
-    override var pageTitle: String { return "Appearance" }
-    override var pageSubtitle: String { return "Choose your background and text. Only Apply changes the app." }
-    override var showsBack: Bool { return false }
+    private let previewLabel = Ui.label("Library preview", 16, .white, lines: 1)
+    private let sample = GradientView()
+    private let sampleTitle = Ui.label("Settings", 14, nil, lines: 1)
+    private let sampleBrand = BrandView()
+    private let sampleMenu = ["Live TV", "Films", "My Music", "Settings"].map { Ui.label($0, 11, nil, lines: 1) }
+    private let tilePanels = (0..<4).map { _ in UIView() }
+    private let tileNames = ["Appearance", "Profiles", "Customise browsing", "Screensaver"].map { Ui.label($0, 11, nil, lines: 1) }
+    private let tileIcons = MediaSetting.allCases.prefix(4).map { option -> UIImageView in
+        let icon = UIImageView(image: UIImage(systemName: option.symbol))
+        icon.tintColor = UIColor(argb: 0xff56c3ff)
+        icon.backgroundColor = UIColor(argb: 0xff191d23)
+        icon.layer.cornerRadius = 5
+        icon.contentMode = .center
+        icon.clipsToBounds = true
+        return icon
+    }
+    private let contrastLabel = Ui.label("", 13, .white, lines: 2)
+    private let improve = LMButton("", size: 13)
+    private let panel = UIColor(argb: 0xff30363f)
+    private let selected = UIColor(argb: 0xff155983)
+
+    override var pageTitle: String { "Appearance" }
+    override var showsBack: Bool { false }
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        let theme = Theme.read()
-        setColour(theme.base)
-        black = theme.black
-
+        draft = Draft.load()
+        // The controls stay legible even when the saved palette has poor contrast.
+        backdrop.set([UIColor(argb: 0xff191d23), UIColor(argb: 0xff101419)])
+        titleLabel.textColor = .white
+        scroll.contentInsetAdjustmentBehavior = .never
+        scroll.indicatorStyle = .white
         content.addSubview(scroll)
-        for (n, name) in ["Default Blue", "Retro Pink", "Yellow"].enumerated() {
-            let colour = [Theme.blue, Theme.pink, Theme.yellow][n]
-            let b = LMButton(name, size: 12) { [weak self] in self?.setColour(colour); self?.sync() }
-            presets.append(b)
-            scroll.addSubview(b)
+        colourLabel.font = Ui.font(16, bold: true)
+        previewLabel.font = Ui.font(16, bold: true)
+        chosenName.textAlignment = .right
+        for label in [chosenName, handedLabel, contrastLabel] {
+            label.adjustsFontSizeToFitWidth = true
+            label.minimumScaleFactor = 0.78
         }
-        scroll.addSubview(colourLabel)
-        for (n, colour) in AppearanceViewController.colours.enumerated() {
-            let b = UIButton(type: .custom)
-            b.backgroundColor = UIColor(argb: colour)
-            b.layer.cornerRadius = 2
-            b.tag = n
-            b.accessibilityLabel = AppearanceViewController.names[n]
-            b.addTarget(self, action: #selector(swatchTapped(_:)), for: .touchUpInside)
-            swatches.append(b)
-            scroll.addSubview(b)
+        for (index, colour) in Self.colours.enumerated() {
+            let button = UIButton(type: .custom)
+            button.backgroundColor = UIColor(argb: colour.value)
+            button.layer.cornerRadius = 7
+            button.tag = index
+            button.accessibilityLabel = colour.name
+            button.setImage(UIImage(systemName: "checkmark.circle.fill"), for: .selected)
+            let check: UIColor = Draft.luminance(colour.value) > 0.18 ? .black : .white
+            button.tintColor = check
+            button.layer.borderColor = check.cgColor
+            button.addTarget(self, action: #selector(swatchTapped(_:)), for: .touchUpInside)
+            scroll.addSubview(button)
+            swatches.append(button)
         }
-        saturation.minimumValue = 0
-        saturation.maximumValue = 100
-        saturation.accessibilityLabel = "Colour strength"
-        brightness.minimumValue = 10
-        brightness.maximumValue = 100
+        strength.minimumValue = 0
+        brightness.minimumValue = 30
+        strength.accessibilityLabel = "Colour strength"
         brightness.accessibilityLabel = "Brightness"
-        for s in [saturation, brightness] {
-            s.minimumTrackTintColor = Ui.text
-            s.addTarget(self, action: #selector(sliderMoved(_:)), for: .valueChanged)
-            scroll.addSubview(s)
+        for slider in [strength, brightness] {
+            slider.maximumValue = 100
+            slider.minimumTrackTintColor = UIColor(argb: 0xff56c3ff)
+            slider.addTarget(self, action: #selector(sliderMoved(_:)), for: .valueChanged)
         }
-        whiteButton.action = { [weak self] in self?.black = false; self?.sync() }
-        blackButton.action = { [weak self] in self?.black = true; self?.sync() }
-        let viewGroup1: [UIView] = [strengthLabel, brightnessLabel, whiteButton, blackButton]
-        viewGroup1.forEach { scroll.addSubview($0) }
+        for value in [strengthValue, brightnessValue] {
+            value.textAlignment = .right
+            value.font = UIFont.monospacedDigitSystemFont(ofSize: 14, weight: .medium)
+        }
+        handed.accessibilityLabel = handedLabel.text
+        handed.accessibilityHint = "Moves the navigation menu to the right."
+        handed.onTintColor = UIColor(argb: Theme.blue)
+        handed.addTarget(self, action: #selector(handedChanged), for: .valueChanged)
+        let controls: [UIView] = [colourLabel, chosenName, strengthLabel, strengthValue, strength,
+                                  brightnessLabel, brightnessValue, brightness, whiteButton, darkButton,
+                                  handedLabel, handed, resetButton]
+        for control in controls { scroll.addSubview(control) }
 
-        sample.layer.cornerRadius = 2
-        sample.clipsToBounds = true
-        content.addSubview(sample)
-        for l in [sampleMenu, sampleSelected] {
-            l.font = Ui.font(14)
-            l.textAlignment = .center
-            l.layer.cornerRadius = 2
-            l.layer.masksToBounds = true
+        for b in [whiteButton, darkButton, resetButton, cancelButton, saveButton, improve] {
+            b.layer.cornerRadius = 8
+            b.whiteText = true
+            b.fillOverride = panel
         }
-        sampleMenu.text = "Films and series"
-        sampleSelected.text = "Selected tile"
-        let viewGroup2: [UIView] = [sampleTitle, sampleHint, sampleMenu, sampleSelected, sampleBrand]
-        viewGroup2.forEach { sample.addSubview($0) }
-
-        applyButton.action = { [weak self] in
-            self?.draft().save()
-            self?.close()
+        saveButton.fillOverride = selected
+        saveButton.accessibilityIdentifier = "appearance-save"
+        cancelButton.accessibilityIdentifier = "appearance-cancel"
+        resetButton.accessibilityIdentifier = "appearance-reset"
+        improve.accessibilityIdentifier = "appearance-contrast-fix"
+        whiteButton.action = { [weak self] in self?.draft.dark = false; self?.sync() }
+        darkButton.action = { [weak self] in self?.draft.dark = true; self?.sync() }
+        improve.action = { [weak self] in
+            guard let self = self else { return }
+            self.draft.dark = self.draft.contrast.preferDark
+            self.sync()
         }
+        resetButton.action = { [weak self] in self?.draft = Draft(); self?.sync() }
         cancelButton.action = { [weak self] in self?.close() }
-        content.addSubview(applyButton)
-        content.addSubview(cancelButton)
+        saveButton.action = { [weak self] in self?.draft.save(); self?.close() }
 
+        sample.layer.cornerRadius = 8
+        sample.clipsToBounds = true
+        sample.isAccessibilityElement = true
+        sample.accessibilityLabel = "Library preview"
+        sample.accessibilityIdentifier = "appearance-preview"
+        sample.addSubview(sampleBrand)
+        sample.addSubview(sampleTitle)
+        sampleTitle.font = Ui.font(14, bold: true)
+        for tile in tilePanels {
+            tile.layer.cornerRadius = 3
+            sample.addSubview(tile)
+        }
+        for label in sampleMenu + tileNames {
+            label.textAlignment = .center
+            label.adjustsFontSizeToFitWidth = true
+            label.minimumScaleFactor = 0.7
+            label.layer.cornerRadius = 3
+            label.layer.masksToBounds = true
+            sample.addSubview(label)
+        }
+        for icon in tileIcons { sample.addSubview(icon) }
+        let fixed: [UIView] = [previewLabel, sample, contrastLabel, improve, cancelButton, saveButton]
+        for control in fixed { content.addSubview(control) }
         content.onLayout = { [weak self] pane in self?.layout(pane) }
         sync()
     }
 
     private func layout(_ pane: Pane) {
-        let actionsTop = pane.bounds.height - 44
-        let left = min(392, (pane.bounds.width * 0.52).rounded())
-        scroll.frame = CGRect(x: 0, y: 0, width: left, height: max(0, actionsTop - 10))
-        var y: CGFloat = 0
-        let each = (left - CGFloat(presets.count) * Ui.gap) / CGFloat(presets.count)
-        for (n, b) in presets.enumerated() { b.frame = CGRect(x: CGFloat(n) * (each + Ui.gap), y: y, width: each, height: 40) }
-        y += 44
-        colourLabel.frame = CGRect(x: 0, y: y, width: left, height: 22)
-        y += 24
-        let cell = (left - 8) / 8
-        for (n, b) in swatches.enumerated() {
-            b.frame = CGRect(x: CGFloat(n % 8) * cell + 2, y: y + CGFloat(n / 8) * 34 + 2, width: cell - 6, height: 30)
+        let w = pane.bounds.width
+        let bottom = max(0, pane.bounds.height - 44)
+        let left = min(410, (w * 0.48).rounded())
+        let inner = max(0, left - 8)
+        let topHeight = max(0, bottom - 10)
+        scroll.frame = CGRect(x: 0, y: 0, width: left, height: topHeight)
+        colourLabel.frame = CGRect(x: 0, y: 0, width: 122, height: 26)
+        chosenName.frame = CGRect(x: 122, y: 0, width: max(0, inner - 122), height: 26)
+        var y: CGFloat = 30
+        let columns = min(8, max(4, Int(inner / 44)))
+        let cell = inner / CGFloat(columns)
+        for (i, button) in swatches.enumerated() {
+            button.frame = CGRect(x: CGFloat(i % columns) * cell, y: y + CGFloat(i / columns) * 44,
+                                  width: max(0, cell - 4), height: 40)
         }
-        y += 4 * 34 + 6
-        strengthLabel.frame = CGRect(x: 0, y: y, width: left, height: 16); y += 16
-        saturation.frame = CGRect(x: 4, y: y, width: left - 12, height: 34); y += 36
-        brightnessLabel.frame = CGRect(x: 0, y: y, width: left, height: 16); y += 16
-        brightness.frame = CGRect(x: 4, y: y, width: left - 12, height: 34); y += 38
-        let half = (left - Ui.gap * 2) / 2
-        whiteButton.frame = CGRect(x: 0, y: y, width: half, height: 40)
-        blackButton.frame = CGRect(x: half + Ui.gap, y: y, width: half, height: 40)
-        y += 44
-        scroll.contentSize = CGSize(width: left, height: y)
+        y += CGFloat((swatches.count + columns - 1) / columns) * 44 + 8
+        for (label, value, slider) in [(strengthLabel, strengthValue, strength), (brightnessLabel, brightnessValue, brightness)] {
+            label.frame = CGRect(x: 0, y: y, width: max(0, inner - 60), height: 20)
+            value.frame = CGRect(x: inner - 60, y: y, width: 60, height: 20)
+            slider.frame = CGRect(x: 4, y: y + 20, width: max(0, inner - 8), height: 36)
+            y += 60
+        }
+        let half = max(0, inner - Ui.gap) / 2
+        whiteButton.frame = CGRect(x: 0, y: y, width: half, height: 44)
+        darkButton.frame = CGRect(x: half + Ui.gap, y: y, width: half, height: 44)
+        y += 50
+        handedLabel.frame = CGRect(x: 0, y: y, width: max(0, inner - 60), height: 44)
+        handed.frame = CGRect(x: inner - 51, y: y + 6, width: 51, height: 31)
+        resetButton.frame = CGRect(x: 0, y: y + 50, width: inner, height: 44)
+        scroll.contentSize = CGSize(width: left, height: y + 100)
 
-        sample.frame = CGRect(x: left + 20, y: 0, width: max(0, pane.bounds.width - left - 20), height: max(0, actionsTop - 10))
-        let w = sample.bounds.width - 36
-        sampleTitle.frame = CGRect(x: 18, y: 14, width: w, height: 28)
-        sampleHint.frame = CGRect(x: 18, y: 42, width: w, height: 18)
-        sampleMenu.frame = CGRect(x: 18, y: 70, width: w, height: 40)
-        sampleSelected.frame = CGRect(x: 18, y: 118, width: w, height: 40)
-        sampleBrand.frame = CGRect(x: 18, y: 166, width: w, height: max(0, sample.bounds.height - 176))
-
-        let button = (pane.bounds.width - 8) / 2
-        applyButton.frame = CGRect(x: 0, y: actionsTop, width: button, height: 44)
-        cancelButton.frame = CGRect(x: button + 8, y: actionsTop, width: button, height: 44)
+        let x = left + 12
+        let right = max(0, w - x)
+        previewLabel.frame = CGRect(x: x, y: 0, width: right, height: 26)
+        sample.frame = CGRect(x: x, y: 30, width: right, height: max(0, topHeight - 82))
+        layoutPreview()
+        let fixWidth = improve.isHidden ? 0 : min(right * 0.53, 160)
+        contrastLabel.frame = CGRect(x: x, y: topHeight - 44, width: max(0, right - fixWidth - 6), height: 44)
+        improve.frame = CGRect(x: w - fixWidth, y: topHeight - 44, width: fixWidth, height: 44)
+        let button = max(0, w - 8) / 2
+        cancelButton.frame = CGRect(x: 0, y: bottom, width: button, height: 44)
+        saveButton.frame = CGRect(x: button + 8, y: bottom, width: button, height: 44)
     }
 
-    private func setColour(_ colour: UInt32) {
-        let c = Theme.hsv(colour)
-        hue = c.h
-        saturationValue = c.s
-        brightnessValue = c.v
-    }
-
-    private func draft() -> Theme {
-        return Theme(base: Theme.colour(h: hue, s: saturationValue, v: brightnessValue), black: black)
+    private func layoutPreview() {
+        let w = sample.bounds.width, h = sample.bounds.height
+        let header = min(48, h * 0.24)
+        sampleBrand.frame = CGRect(x: 8, y: 2, width: 56, height: max(0, header - 4))
+        sampleTitle.frame = CGRect(x: 66, y: 0, width: max(0, w - 74), height: header)
+        let rail = min(90, w * 0.28)
+        let tile = max(0, w - rail - 26) / 2
+        let navX = draft.leftHanded ? w - rail - 8 : 8
+        let tileX: CGFloat = draft.leftHanded ? 8 : rail + 14
+        let height = max(0, h - header - 8)
+        let stride = (height + 4) / 4
+        for (i, label) in sampleMenu.enumerated() {
+            label.frame = CGRect(x: navX, y: header + CGFloat(i) * stride, width: rail, height: max(0, stride - 4))
+        }
+        for (i, label) in tileNames.enumerated() {
+            let x = tileX + CGFloat(i % 2) * (tile + 4)
+            let y = header + CGFloat(i / 2) * stride * 2
+            let tileHeight = max(0, stride * 2 - 4)
+            tilePanels[i].frame = CGRect(x: x, y: y, width: tile, height: tileHeight)
+            let side = min(36, max(0, tileHeight - 22))
+            let top = y + (tileHeight - side - 16) / 2
+            tileIcons[i].frame = CGRect(x: x + (tile - side) / 2, y: top, width: side, height: side)
+            label.frame = CGRect(x: x + 2, y: top + side + 1, width: max(0, tile - 4), height: 15)
+        }
     }
 
     @objc private func swatchTapped(_ sender: UIButton) {
-        setColour(AppearanceViewController.colours[sender.tag])
+        draft.swatch = Self.colours[sender.tag].value
         sync()
     }
 
     @objc private func sliderMoved(_ sender: UISlider) {
-        if sender === saturation { saturationValue = Double(sender.value) / 100 } else { brightnessValue = Double(sender.value) / 100 }
-        sync(sliders: false)
+        let percent = Int(sender.value.rounded())
+        if sender === strength { draft.strength = percent } else { draft.brightness = percent }
+        sync()
     }
 
-    private func sync(sliders: Bool = true) {
-        if sliders {
-            saturation.value = Float((saturationValue * 100).rounded())
-            brightness.value = Float((brightnessValue * 100).rounded())
+    @objc private func handedChanged() { draft.leftHanded = handed.isOn; sync() }
+
+    private func sync() {
+        let theme = draft.theme
+        let name = Self.colours.first { $0.value == draft.swatch }?.name ?? "Custom"
+        chosenName.text = name
+        for (i, button) in swatches.enumerated() {
+            let chosen = Self.colours[i].value == draft.swatch
+            button.isSelected = chosen
+            button.layer.borderWidth = chosen ? 2 : 0
+            button.accessibilityTraits = chosen ? [.button, .selected] : .button
         }
-        let t = draft()
-        colourLabel.text = String(format: "#%06X", Int(t.base & 0xffffff))
-        sample.set([UIColor(argb: t.base), UIColor(argb: t.end)])
-        let text = UIColor(argb: t.text)
-        [sampleTitle, sampleHint, sampleMenu, sampleSelected].forEach { $0.textColor = text }
-        sampleMenu.backgroundColor = UIColor(argb: t.panel)
-        sampleSelected.backgroundColor = UIColor(argb: t.focus)
-        sampleSelected.layer.borderWidth = 1
-        sampleSelected.layer.borderColor = text.cgColor
-        whiteButton.isSelected = !black
-        blackButton.isSelected = black
-        for (n, b) in swatches.enumerated() {
-            let chosen = AppearanceViewController.colours[n] == t.base
-            b.layer.borderWidth = chosen ? 2 : 0
-            b.layer.borderColor = Ui.text.cgColor
+        strength.value = Float(draft.strength)
+        brightness.value = Float(draft.brightness)
+        strengthValue.text = "\(draft.strength)%"
+        brightnessValue.text = "\(draft.brightness)%"
+        strength.accessibilityValue = strengthValue.text
+        brightness.accessibilityValue = brightnessValue.text
+        handed.isOn = draft.leftHanded
+        whiteButton.isSelected = !draft.dark
+        darkButton.isSelected = draft.dark
+        whiteButton.fillOverride = draft.dark ? panel : selected
+        darkButton.fillOverride = draft.dark ? selected : panel
+        let contrast = draft.contrast
+        improve.isHidden = contrast.preferDark == draft.dark
+        improve.title = contrast.preferDark ? "Use dark text" : "Use white text"
+        contrastLabel.text = contrast.ratio >= 4.5 ? "Good text contrast" : "Low text contrast"
+        if improve.isHidden && contrast.ratio < 4.5 {
+            contrastLabel.text = draft.dark ? "Try less colour strength or more brightness." : "Try lowering brightness."
         }
+        sample.set([UIColor(argb: theme.base), UIColor(argb: theme.end)])
+        sample.accessibilityValue = name + (draft.leftHanded ? ", navigation right" : ", navigation left")
+        let text = UIColor(argb: theme.text)
+        sampleTitle.textColor = text
+        for (i, label) in sampleMenu.enumerated() {
+            label.textColor = text
+            label.backgroundColor = UIColor(argb: i == 3 ? theme.active : theme.panel)
+        }
+        for (i, label) in tileNames.enumerated() {
+            label.textColor = text
+            tilePanels[i].backgroundColor = UIColor(argb: i == 0 ? theme.focus : theme.panel)
+            tilePanels[i].layer.borderColor = text.cgColor
+            tilePanels[i].layer.borderWidth = i == 0 ? 1 : 0
+        }
+        content.setNeedsLayout()
     }
 }
 
@@ -196,47 +361,64 @@ final class ScreensaverSettingsViewController: PageViewController {
         return minuteChoices.contains(m) ? m : 5
     }
 
-    static func delay() -> TimeInterval { return TimeInterval(minutes() * 60) }
+    static func delay() -> TimeInterval { TimeInterval(minutes() * 60) }
 
-    private let hint = Ui.label("A quiet screen when you leave the menus idle. Your iPhone's Auto-Lock setting still applies.\nIt never appears during playback.", 14, nil, lines: 0)
+    private let startLabel = Ui.label("Start after", 16, nil, lines: 1)
     private let delayButton = LMButton("")
-    private let about = Ui.label("Light Media logo + local time · dimmed, with smooth movement", 14, nil, lines: 1)
+    private let hint = Ui.label("The logo and local time drift across the screen when menus are idle. Tap to return. Your iPhone’s Auto-Lock setting still applies.", 14, nil, lines: 0)
     private let previewButton = LMButton("Preview screensaver")
-    private let doneButton = LMButton("Back to Settings")
+    private let scene = ScreensaverScene()
 
-    override var pageTitle: String { return "Screensaver" }
+    override var pageTitle: String { "Screensaver" }
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        startLabel.font = Ui.font(16, bold: true)
         hint.textColor = Ui.muted
-        about.textColor = Ui.muted
+        hint.adjustsFontSizeToFitWidth = true
+        hint.minimumScaleFactor = 0.85
         delayButton.action = { [weak self] in self?.chooseDelay() }
         previewButton.action = { IdleMonitor.shared.showScreensaver() }
-        doneButton.action = { [weak self] in self?.close() }
-        let viewGroup3: [UIView] = [hint, delayButton, about, previewButton, doneButton]
-        viewGroup3.forEach { content.addSubview($0) }
+        previewButton.accessibilityIdentifier = "screensaver-preview"
+        scene.layer.cornerRadius = 10
+        scene.clipsToBounds = true
+        scene.accessibilityIdentifier = "screensaver-inline-preview"
+        let elements: [UIView] = [startLabel, delayButton, hint, previewButton, scene]
+        for control in elements { content.addSubview(control) }
         content.onLayout = { [weak self] pane in
             guard let self = self else { return }
-            let w = pane.bounds.width
-            self.hint.frame = CGRect(x: 0, y: 6, width: w, height: 54)
-            self.delayButton.frame = CGRect(x: 0, y: 66, width: w, height: Ui.row)
-            self.about.frame = CGRect(x: 0, y: 66 + Ui.row + 4, width: w, height: 24)
-            self.previewButton.frame = CGRect(x: 0, y: 66 + Ui.row + 34, width: w, height: Ui.row)
-            self.doneButton.frame = CGRect(x: 0, y: 66 + Ui.row * 2 + 40, width: w, height: Ui.row)
+            let w = pane.bounds.width, h = pane.bounds.height
+            let left = min(385, (w * 0.46).rounded())
+            self.startLabel.frame = CGRect(x: 0, y: 4, width: left, height: 24)
+            self.delayButton.frame = CGRect(x: 0, y: 34, width: left, height: Ui.row)
+            self.hint.frame = CGRect(x: 0, y: 88, width: left, height: max(0, h - 144))
+            self.previewButton.frame = CGRect(x: 0, y: max(0, h - Ui.row), width: left, height: Ui.row)
+            self.scene.frame = CGRect(x: left + 16, y: 4, width: max(0, w - left - 16), height: max(0, h - 4))
         }
         refresh()
     }
 
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        scene.start()
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        scene.stop()
+        super.viewWillDisappear(animated)
+    }
+
     private func refresh() {
-        let m = ScreensaverSettingsViewController.minutes()
-        delayButton.title = "Start after: " + (m == 0 ? "Off" : "\(m) minutes")
+        let index = Self.minuteChoices.firstIndex(of: Self.minutes()) ?? 2
+        delayButton.title = Self.labels[index]
+        delayButton.accessibilityLabel = "Start after"
+        delayButton.accessibilityValue = Self.labels[index]
     }
 
     private func chooseDelay() {
-        let choices = ScreensaverSettingsViewController.minuteChoices
-        let chosen = choices.firstIndex(of: ScreensaverSettingsViewController.minutes()) ?? 2
-        Ui.choose(self, title: "Start screensaver after", items: ScreensaverSettingsViewController.labels, selected: chosen) { [weak self] n in
-            Prefs.named("appearance").putInt("idle_minutes", choices[n])
+        let chosen = Self.minuteChoices.firstIndex(of: Self.minutes()) ?? 2
+        Ui.choose(self, title: "Start after", items: Self.labels, selected: chosen) { [weak self] index in
+            Prefs.named("appearance").putInt("idle_minutes", Self.minuteChoices[index])
             self?.refresh()
             IdleMonitor.shared.reset()
         }
@@ -366,7 +548,7 @@ final class CustomiseViewController: PageViewController, UITableViewDataSource, 
     private let heading = Ui.label("Loading…", 16, nil, lines: 1)
     private var actionButtons: [LMButton] = []
     private let cancelButton = LMButton("Cancel", size: 16)
-    private let saveButton = LMButton("Save and apply", size: 16)
+    private let saveButton = LMButton("Save", size: 16)
 
     override var pageTitle: String { return "Customise browsing" }
     override var pageSubtitle: String { return "Tap a box to show or hide · Hold a row to reorder" }
@@ -406,6 +588,14 @@ final class CustomiseViewController: PageViewController, UITableViewDataSource, 
             actionButtons.append(b)
             content.addSubview(b)
         }
+        cancelButton.layer.cornerRadius = 8
+        saveButton.layer.cornerRadius = 8
+        cancelButton.accessibilityIdentifier = "browsing-cancel"
+        saveButton.accessibilityIdentifier = "browsing-save"
+        cancelButton.whiteText = true
+        saveButton.whiteText = true
+        cancelButton.fillOverride = UIColor(argb: 0xff30363f)
+        saveButton.fillOverride = UIColor(argb: 0xff155983)
         cancelButton.action = { [weak self] in self?.leave() }
         saveButton.action = { [weak self] in self?.save(exit: true) }
         content.addSubview(cancelButton)
@@ -417,18 +607,19 @@ final class CustomiseViewController: PageViewController, UITableViewDataSource, 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let r = pageRect
-        toolsButton.frame = CGRect(x: r.maxX - 90, y: r.minY + 4, width: 90, height: 36)
+        toolsButton.frame = CGRect(x: r.maxX - 90, y: r.minY, width: 90, height: 44)
     }
 
     private func layout(_ pane: Pane) {
-        let w = pane.bounds.width, footerTop = pane.bounds.height - 40
+        let w = pane.bounds.width, footerTop = pane.bounds.height - 44
         let first = (w * 0.23).rounded(), second = (w * 0.27).rounded()
         let x2 = first, x3 = first + second
         headings[0].frame = CGRect(x: 0, y: 0, width: first - 12, height: 22)
         headings[1].frame = CGRect(x: x2, y: 0, width: second - 12, height: 22)
         headings[2].frame = CGRect(x: x3, y: 0, width: w - x3, height: 22)
+        let pitch = min(48, max(1, (footerTop - 28) / CGFloat(max(1, sectionButtons.count))))
         for (n, b) in sectionButtons.enumerated() {
-            b.frame = CGRect(x: 0, y: 24 + CGFloat(n) * 44, width: first - 12, height: 40)
+            b.frame = CGRect(x: 0, y: 24 + CGFloat(n) * pitch, width: first - 12, height: max(1, pitch - 4))
         }
         let listHeight = max(0, footerTop - 6 - 24)
         categoryTable.frame = CGRect(x: x2, y: 24, width: second - 12, height: listHeight)
@@ -439,8 +630,8 @@ final class CustomiseViewController: PageViewController, UITableViewDataSource, 
             b.frame = CGRect(x: x3 + CGFloat(n) * (each + 4), y: itemTable.frame.maxY + 4, width: each, height: 34)
         }
         let half = (w - 6) / 2
-        cancelButton.frame = CGRect(x: 0, y: footerTop, width: half, height: 40)
-        saveButton.frame = CGRect(x: half + 6, y: footerTop, width: half, height: 40)
+        cancelButton.frame = CGRect(x: 0, y: footerTop, width: half, height: 44)
+        saveButton.frame = CGRect(x: half + 6, y: footerTop, width: half, height: 44)
     }
 
     // MARK: loading
@@ -746,7 +937,7 @@ final class CustomiseViewController: PageViewController, UITableViewDataSource, 
 
     private func leave() {
         if !dirty { close(); return }
-        Ui.ask(self, title: "Save browsing changes?", yes: "Save and apply", no: "Discard changes", cancel: "Keep editing",
+        Ui.ask(self, title: "Save browsing changes?", yes: "Save", no: "Discard changes", cancel: "Keep editing",
                onYes: { [weak self] in self?.save(exit: true) }, onNo: { [weak self] in self?.close() })
     }
 }
