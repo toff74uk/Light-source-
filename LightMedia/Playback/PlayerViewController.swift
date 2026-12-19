@@ -593,6 +593,9 @@ final class PlayerViewController: BaseViewController {
     private func resetHide() {
         cancelHide()
         guard item.kind != .AUDIO, !UIAccessibility.isVoiceOverRunning else { return }
+        #if targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("--check-player") { return }
+        #endif
         let work = DispatchWorkItem { [weak self] in
             guard let self = self, self.presentedViewController == nil, !self.scrubbing else { return }
             if self.isLive { self.hideLiveControls() } else { self.hideControls() }

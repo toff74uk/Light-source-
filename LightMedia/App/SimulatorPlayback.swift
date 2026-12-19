@@ -22,6 +22,19 @@ import UIKit
                 return false
             }
             @MainActor func fail(_ message: String) { record(message, file: "failed") }
+            // Wait for simctl to finish each capture. Under load it can take
+            // longer than the demo clip to return the first framebuffer.
+            @MainActor func captured(_ name: String) async -> Bool {
+                try? await Task.sleep(nanoseconds: 400_000_000)
+                record(name, file: name)
+                let marker = folder.appendingPathComponent(name + ".captured")
+                for _ in 0..<300 {
+                    if FileManager.default.fileExists(atPath: marker.path) { return true }
+                    try? await Task.sleep(nanoseconds: 125_000_000)
+                }
+                fail("No screenshot confirmation for " + name)
+                return false
+            }
             guard await wait({ session.started && session.apple?.hasPicture == true && session.positionMs > 500 }) else {
                 fail("Bundled video did not start with Apple.")
                 return
@@ -35,8 +48,7 @@ import UIKit
             }
             try? await Task.sleep(nanoseconds: 500_000_000)
             let position = session.positionMs
-            record("Apple frame ready", file: "movie")
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard await captured("movie") else { return }
             session.selectEngine(.vlc)
             guard !session.wantsPlay, session.player != nil, abs(session.positionMs - position) < 750 else {
                 fail("Switching players lost pause or position.")
@@ -70,8 +82,7 @@ import UIKit
                 return
             }
             session.pause()
-            record("Next track", file: "music")
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard await captured("music") else { return }
             session.stopPreview()
 
             // Exercise the actual menu and draft editor on the same fresh simulator.
@@ -100,8 +111,7 @@ import UIKit
                   destinations.allSatisfy({ $0.bounds.width > 44 && $0.bounds.height > 44 }) else {
                 fail("Settings tiles did not fit."); return
             }
-            record("Settings ready", file: "settings")
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard await captured("settings") else { return }
             appearance.sendActions(for: .touchUpInside)
             guard await wait({ nav.topViewController is AppearanceViewController }),
                   let editor = nav.topViewController,
@@ -111,8 +121,7 @@ import UIKit
             }
             let before = Prefs.named("appearance").all()
             try? await Task.sleep(nanoseconds: 1_000_000_000)
-            record("Appearance ready", file: "appearance")
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard await captured("appearance") else { return }
             reset.sendActions(for: .touchUpInside)
             cancel.sendActions(for: .touchUpInside)
             guard nav.topViewController === main, before == Prefs.named("appearance").all() else {

@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 
 func link(_ file: String) -> URL { URL(string: "https://server.invalid/live/name/secret/\(file)?token=private")! }
 let hls = link("42.M3U8"), ts = link("42.ts")
@@ -57,7 +60,7 @@ print("Playback route and recovery tests passed.")
 
 for (width, height, top, base) in [(320, 568, 20, 0), (375, 667, 20, 0), (375, 812, 44, 34),
                                     (390, 844, 47, 34), (393, 852, 59, 34), (440, 956, 62, 34)] {
-    let safe = CGRect(x: 0, y: top, width: width, height: height - top - base)
+    let safe = CGRect(x: 0, y: CGFloat(top), width: CGFloat(width), height: CGFloat(height - top - base))
     for episode in [false, true] {
         let layout = PortraitPlayerLayout(safe: safe, bottomInset: CGFloat(base), episode: episode)
         let header = [layout.browse, layout.settings, layout.extra, layout.title, layout.route]

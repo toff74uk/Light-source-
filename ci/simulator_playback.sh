@@ -20,7 +20,7 @@ echo "Installing simulator app"
 xcrun simctl install "$DEVICE" "$RUNNER_TEMP/Sim/Build/Products/Debug-iphonesimulator/LightMedia.app"
 folder="$(xcrun simctl get_app_container "$DEVICE" "$BUNDLE_ID" data)/tmp"
 xcrun simctl launch --stdout="$PWD/playback-check/app.log" --stderr="$PWD/playback-check/errors.log" "$DEVICE" "$BUNDLE_ID" --check-player
-for i in {1..110}; do
+for i in {1..720}; do
     if [[ -e "$folder/failed" ]]; then
         cat "$folder/failed"
         xcrun simctl io "$DEVICE" screenshot playback-check/error.png
@@ -28,17 +28,19 @@ for i in {1..110}; do
     fi
     if [[ -e "$folder/movie" && ! -e playback-check/video.png ]]; then
         xcrun simctl io "$DEVICE" screenshot playback-check/video.png
+        touch "$folder/movie.captured"
     fi
     for name in music settings appearance; do
         if [[ -e "$folder/$name" && ! -e "playback-check/$name.png" ]]; then
             xcrun simctl io "$DEVICE" screenshot "playback-check/$name.png"
+            touch "$folder/$name.captured"
         fi
     done
     if [[ -e "$folder/passed" ]]; then
         cat "$folder/passed"
         exit 0
     fi
-    sleep 1
+    sleep 0.25
 done
 echo "No playback result from the simulator"
 ls -la "$folder"

@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 
 /// Frames in the safe area for an upright phone. Keep the same picture area as
 /// controls fade. The transport's children are local to its bottom panel.
