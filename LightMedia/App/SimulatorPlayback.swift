@@ -27,6 +27,13 @@ import UIKit
                 return
             }
             session.pause()
+            if #available(iOS 16, *), window.bounds.width > window.bounds.height {
+                window.windowScene?.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait))
+            }
+            guard await wait({ player.view.bounds.height > player.view.bounds.width }) else {
+                fail("Player could not rotate to portrait."); return
+            }
+            try? await Task.sleep(nanoseconds: 500_000_000)
             let position = session.positionMs
             record("Apple frame ready", file: "movie")
             try? await Task.sleep(nanoseconds: 2_000_000_000)
@@ -79,9 +86,14 @@ import UIKit
                 }
                 return nil
             }
-            guard await wait({ main.view.window != nil }),
+            if #available(iOS 16, *) {
+                window.windowScene?.requestGeometryUpdate(.iOS(interfaceOrientations: .landscape))
+            }
+            guard await wait({ main.view.window != nil && main.view.bounds.width > main.view.bounds.height }),
                   let settings = find("Settings", in: main.view) else { fail("Settings missing."); return }
             settings.sendActions(for: .touchUpInside)
+            main.view.layoutIfNeeded()
+            try? await Task.sleep(nanoseconds: 500_000_000)
             main.view.layoutIfNeeded()
             let destinations = MediaSetting.allCases.compactMap { find("settings-" + $0.rawValue, in: main.view) }
             guard destinations.count == 10, let appearance = destinations.first,

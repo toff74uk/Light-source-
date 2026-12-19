@@ -54,3 +54,24 @@ opening.resetTimeout(now: 14)
 precondition(!opening.stalled(started: false, playing: true, now: 23))
 precondition(PlaybackPlan(primary: link("album.FLAC")).routes(for: .automatic).map(\.engine) == [.apple, .vlc])
 print("Playback route and recovery tests passed.")
+
+for (width, height, top, base) in [(320, 568, 20, 0), (375, 667, 20, 0), (375, 812, 44, 34),
+                                    (390, 844, 47, 34), (393, 852, 59, 34), (440, 956, 62, 34)] {
+    let safe = CGRect(x: 0, y: top, width: width, height: height - top - base)
+    for episode in [false, true] {
+        let layout = PortraitPlayerLayout(safe: safe, bottomInset: CGFloat(base), episode: episode)
+        let header = [layout.browse, layout.settings, layout.extra, layout.title, layout.route]
+        let transport = [layout.previous, layout.play, layout.next, layout.elapsed, layout.slider, layout.duration]
+            .map { $0.offsetBy(dx: layout.transport.minX, dy: layout.transport.minY) }
+        for button in [layout.browse, layout.settings, layout.extra, layout.live] + Array(transport.prefix(3)) + [transport[4]] {
+            precondition(button.width >= 44 && button.height >= 44)
+        }
+        for controls in [header + [layout.art, layout.song, layout.artist] + transport, header + [layout.live]] {
+            for (i, frame) in controls.enumerated() {
+                precondition(safe.contains(frame))
+                precondition(!controls.prefix(i).contains { frame.intersects($0) })
+            }
+        }
+    }
+}
+print("Portrait player control, artwork, live TV and safe area checks passed.")

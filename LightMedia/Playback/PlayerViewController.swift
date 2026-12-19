@@ -103,6 +103,7 @@ final class PlayerViewController: BaseViewController {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .allButUpsideDown }
     override var idleAllowed: Bool { return false }
     private var isLive: Bool { return item.kind == .LIVE }
     private var titleText: String {
@@ -121,6 +122,7 @@ final class PlayerViewController: BaseViewController {
         }
 
         host.backgroundColor = .black
+        host.isHidden = item.kind == .AUDIO
         view.addSubview(host)
         if item.kind == .AUDIO {
             musicCover.squarePlaceholder = true
@@ -266,10 +268,53 @@ final class PlayerViewController: BaseViewController {
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let safe = view.bounds.inset(by: view.safeAreaInsets)
-        host.frame = view.bounds
+        let upright = view.bounds.height > view.bounds.width
+        host.frame = upright ? safe : view.bounds
         touchLayer.frame = view.bounds
         if session.surface.superview === host { session.surface.frame = host.bounds }
         spinner.center = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
+        feedback.frame = CGRect(x: safe.midX - 78, y: safe.midY - 24, width: 156, height: 48)
+        trackTitle.textAlignment = upright ? .center : .left
+        trackInfo.textAlignment = trackTitle.textAlignment
+        if upright {
+            layoutPortrait(safe)
+        } else {
+            layoutLandscape(safe)
+        }
+
+        let width = min(470, safe.width - 40)
+        let textHeight = min(max(44, safe.height - 178), errorLabel.sizeThatFits(CGSize(width: width - 48, height: 400)).height)
+        let height = 18 + textHeight + 12 + 48 + Ui.gap + 48 + 18
+        errors.frame = CGRect(x: safe.midX - width / 2, y: max(safe.minY + 4, safe.midY - height / 2), width: width, height: height)
+        errorLabel.frame = CGRect(x: 24, y: 18, width: width - 48, height: textHeight)
+        retryButton.frame = CGRect(x: 24, y: errorLabel.frame.maxY + 12, width: width - 48, height: 48)
+        leaveButton.frame = CGRect(x: 24, y: retryButton.frame.maxY + Ui.gap, width: width - 48, height: 48)
+    }
+
+    private func layoutPortrait(_ safe: CGRect) {
+        let p = PortraitPlayerLayout(safe: safe, bottomInset: view.safeAreaInsets.bottom, episode: item.kind == .EPISODE)
+        backButton.frame = p.browse
+        settingsButton.frame = p.settings
+        queueButton.frame = p.extra
+        nextButton.frame = p.extra
+        titleBar.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: p.route.maxY + 24)
+        titleLabel.frame = p.title
+        accentDot.frame = CGRect(x: p.title.minX, y: p.route.midY - 3, width: 6, height: 6)
+        routeLabel.frame = p.route
+        musicCover.frame = p.art
+        trackTitle.frame = p.song
+        trackInfo.frame = p.artist
+        liveBar.frame = p.live
+        bottomBar.frame = p.transport
+        playPause.frame = p.play
+        rewind.frame = p.previous
+        forward.frame = p.next
+        elapsed.frame = p.elapsed
+        scrubber.frame = p.slider
+        remaining.frame = p.duration
+    }
+
+    private func layoutLandscape(_ safe: CGRect) {
         backButton.frame = CGRect(x: safe.minX + 12, y: safe.minY + 8, width: 100, height: 46)
         titleBar.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: safe.minY + 78)
         var right = safe.maxX - 12
@@ -282,7 +327,6 @@ final class PlayerViewController: BaseViewController {
         titleLabel.frame = CGRect(x: titleX, y: safe.minY + 9, width: available, height: 24)
         accentDot.frame = CGRect(x: titleX, y: safe.minY + 40, width: 6, height: 6)
         routeLabel.frame = CGRect(x: titleX + 12, y: safe.minY + 33, width: max(0, available - 12), height: 20)
-        feedback.frame = CGRect(x: safe.midX - 78, y: safe.midY - 24, width: 156, height: 48)
         if item.kind == .AUDIO {
             let side = min(196, safe.height - 152)
             let start = safe.midX - min(280, safe.width * 0.41)
@@ -304,14 +348,6 @@ final class PlayerViewController: BaseViewController {
         scrubber.frame = CGRect(x: left + 242, y: baseline, width: max(40, usable - 242 - 66), height: 48)
 
         liveBar.frame = CGRect(x: safe.midX - 132, y: safe.midY - 64, width: 264, height: 128)
-
-        let width = min(470, safe.width - 40)
-        let textHeight = min(max(44, safe.height - 178), errorLabel.sizeThatFits(CGSize(width: width - 48, height: 400)).height)
-        let height = 18 + textHeight + 12 + 48 + Ui.gap + 48 + 18
-        errors.frame = CGRect(x: safe.midX - width / 2, y: max(safe.minY + 4, safe.midY - height / 2), width: width, height: height)
-        errorLabel.frame = CGRect(x: 24, y: 18, width: width - 48, height: textHeight)
-        retryButton.frame = CGRect(x: 24, y: errorLabel.frame.maxY + 12, width: width - 48, height: 48)
-        leaveButton.frame = CGRect(x: 24, y: retryButton.frame.maxY + Ui.gap, width: width - 48, height: 48)
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -517,6 +553,8 @@ final class PlayerViewController: BaseViewController {
         if !errors.isHidden { return }
         if isLive {
             if liveBar.isHidden { showLiveControls() } else { hideLiveControls() }
+        } else if item.kind == .AUDIO {
+            showControls(autoHide: false)
         } else if controlsVisible {
             hideControls()
         } else {

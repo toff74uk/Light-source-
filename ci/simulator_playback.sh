@@ -7,16 +7,19 @@ devices=json.load(sys.stdin)["devices"]
 matches=[d for version in sorted(devices, reverse=True) if ".iOS-" in version for d in devices[version] if d["name"].startswith("iPhone")]
 if not matches: raise SystemExit("No iPhone runtime installed")
 print(next((d["udid"] for d in matches if "Pro Max" in d["name"]), matches[0]["udid"]))')
+echo "Booting iPhone"
 xcrun simctl bootstatus "$DEVICE" -b
+echo "Compiling simulator app"
 xcodebuild build -workspace LightMedia.xcworkspace -scheme LightMedia -configuration Debug \
   -destination "platform=iOS Simulator,id=$DEVICE" -derivedDataPath "$RUNNER_TEMP/Sim" \
   CODE_SIGNING_ALLOWED=NO > playback-check/build.log 2>&1 || {
   grep 'error:' playback-check/build.log | head -40
   exit 1
 }
+echo "Installing simulator app"
 xcrun simctl install "$DEVICE" "$RUNNER_TEMP/Sim/Build/Products/Debug-iphonesimulator/LightMedia.app"
 folder="$(xcrun simctl get_app_container "$DEVICE" "$BUNDLE_ID" data)/tmp"
-xcrun simctl launch "$DEVICE" "$BUNDLE_ID" --check-player
+xcrun simctl launch --stdout="$PWD/playback-check/app.log" --stderr="$PWD/playback-check/errors.log" "$DEVICE" "$BUNDLE_ID" --check-player
 for i in {1..110}; do
     if [[ -e "$folder/failed" ]]; then
         cat "$folder/failed"
@@ -38,5 +41,7 @@ for i in {1..110}; do
     sleep 1
 done
 echo "No playback result from the simulator"
+ls -la "$folder"
+tail -30 playback-check/errors.log || true
 xcrun simctl io "$DEVICE" screenshot playback-check/error.png
 exit 1

@@ -24,7 +24,7 @@ concurrency:
 jobs:
   compile:
     name: Compile check
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 45
     env:
       BUNDLE_ID: com.example.lightmedia
@@ -47,7 +47,7 @@ jobs:
           "$RUNNER_TEMP/media-library-tests"
       - name: Test playback recovery and music queues
         run: |
-          swiftc LightMedia/Playback/PlaybackPlan.swift Tests/Playback/main.swift -o "$RUNNER_TEMP/playback-tests"
+          swiftc LightMedia/Playback/PlaybackPlan.swift LightMedia/Playback/PortraitPlayerLayout.swift Tests/Playback/main.swift -o "$RUNNER_TEMP/playback-tests"
           "$RUNNER_TEMP/playback-tests"
           swiftc LightMedia/Playback/TrackOrder.swift Tests/TrackOrder/main.swift -o "$RUNNER_TEMP/queue-tests"
           "$RUNNER_TEMP/queue-tests"

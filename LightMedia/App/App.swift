@@ -40,7 +40,8 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
 
     func application(_ application: UIApplication,
                      supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
-        return .landscape
+        // The browser stays wide. Only the full-screen player opts into portrait.
+        return .allButUpsideDown
     }
 
     func applicationDidEnterBackground(_ application: UIApplication) {
