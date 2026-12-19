@@ -11,6 +11,15 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         let window = TouchWindow(frame: UIScreen.main.bounds)
         window.backgroundColor = UIColor(argb: 0xff040b16)
         window.overrideUserInterfaceStyle = .dark
+        #if targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("--check-player") {
+            self.window = window
+            Ui.window = window
+            SimulatorPlayback.start(in: window)
+            window.makeKeyAndVisible()
+            return true
+        }
+        #endif
         let splash = SplashViewController()
         splash.onFinished = { [weak self] in self?.showMain() }
         window.rootViewController = splash

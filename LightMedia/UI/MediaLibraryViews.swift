@@ -56,9 +56,9 @@ class MediaListView: UIView, UITableViewDataSource, UITableViewDelegate {
         super.layoutSubviews()
         let width = max(0, (bounds.width - CGFloat(max(0, buttons.count - 1)) * Ui.gap) / CGFloat(max(1, buttons.count)))
         for (index, button) in buttons.enumerated() {
-            button.frame = CGRect(x: CGFloat(index) * (width + Ui.gap), y: 0, width: width, height: 38)
+            button.frame = CGRect(x: CGFloat(index) * (width + Ui.gap), y: 0, width: width, height: 44)
         }
-        let y: CGFloat = buttons.isEmpty ? 0 : 42
+        let y: CGFloat = buttons.isEmpty ? 0 : 48
         hint.frame = CGRect(x: 6, y: y, width: max(0, bounds.width - 12), height: 34)
         table.frame = CGRect(x: 0, y: y + 36, width: bounds.width, height: max(0, bounds.height - y - 36))
     }
@@ -83,6 +83,7 @@ class MediaListView: UIView, UITableViewDataSource, UITableViewDelegate {
     }
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: false)
+        guard rows.indices.contains(indexPath.row) else { return }
         rows[indexPath.row].action()
     }
     func tableView(_ tableView: UITableView, accessoryButtonTappedForRowWith indexPath: IndexPath) {
@@ -91,6 +92,7 @@ class MediaListView: UIView, UITableViewDataSource, UITableViewDelegate {
     }
     @objc private func held(_ recognizer: UILongPressGestureRecognizer) {
         guard recognizer.state == .began, let index = table.indexPathForRow(at: recognizer.location(in: table)) else { return }
+        guard rows.indices.contains(index.row) else { return }
         rows[index.row].options?()
     }
 }

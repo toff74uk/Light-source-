@@ -320,7 +320,7 @@ final class PlayerViewController: BaseViewController {
         if isLive {
             loadChannels()
             updateLiveControls()
-            hideLiveControls()
+            if UIAccessibility.isVoiceOverRunning { showLiveControls() } else { hideLiveControls() }
         } else {
             showControls()
         }
@@ -525,6 +525,7 @@ final class PlayerViewController: BaseViewController {
 
     private func showControls(autoHide: Bool = true) {
         guard !isLive else { return }
+        backButton.isHidden = false
         controlsVisible = true
         bottomBar.isHidden = false
         titleBar.isHidden = false
@@ -539,6 +540,7 @@ final class PlayerViewController: BaseViewController {
     private func hideControls() {
         guard !isLive, errors.isHidden else { return }
         if session.ended { return }
+        backButton.isHidden = UIAccessibility.isVoiceOverRunning == false
         controlsVisible = false
         bottomBar.isHidden = true
         titleBar.isHidden = true
@@ -551,7 +553,7 @@ final class PlayerViewController: BaseViewController {
 
     private func resetHide() {
         cancelHide()
-        guard item.kind != .AUDIO else { return }
+        guard item.kind != .AUDIO, !UIAccessibility.isVoiceOverRunning else { return }
         let work = DispatchWorkItem { [weak self] in
             guard let self = self, self.presentedViewController == nil, !self.scrubbing else { return }
             if self.isLive { self.hideLiveControls() } else { self.hideControls() }
@@ -577,6 +579,7 @@ final class PlayerViewController: BaseViewController {
             titleBar.isHidden = true
             return
         }
+        backButton.isHidden = false
         liveBar.isHidden = false
         titleBar.isHidden = false
         updateLiveControls()
@@ -589,6 +592,7 @@ final class PlayerViewController: BaseViewController {
     private func hideLiveControls() {
         guard isLive else { return }
         if !errors.isHidden || presentedViewController != nil { return }
+        backButton.isHidden = UIAccessibility.isVoiceOverRunning == false
         liveBar.isHidden = true
         titleBar.isHidden = true
     }
@@ -723,6 +727,7 @@ final class PlayerViewController: BaseViewController {
     private func showPlaybackFailure(_ message: String) {
         if !errors.isHidden { return }
         spinner.stopAnimating()
+        backButton.isHidden = false
         errorLabel.text = message + (session.engineLabel.isEmpty ? "" : "\n" + session.engineLabel)
         retryButton.title = session.canRetry ? "Retry automatically" : "Restart playback"
         errors.isHidden = false

@@ -73,6 +73,15 @@ jobs:
             }
           grep -E "warning:" build.log | sort -u | head -60 || true
           echo "Compiled successfully."
+      - name: Exercise Apple playback, switch to VLC and advance the music queue
+        run: bash ci/simulator_playback.sh
+      - name: Keep simulator playback results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playback-check
+          path: playback-check
+          if-no-files-found: ignore
       - name: Keep the build log
         if: always()
         uses: actions/upload-artifact@v4

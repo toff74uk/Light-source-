@@ -1,5 +1,6 @@
 import UIKit
 import AVFoundation
+import QuartzCore
 import MobileVLCKit
 import MediaPlayer
 
@@ -36,7 +37,7 @@ final class PlaybackSession: NSObject, VLCMediaPlayerDelegate {
     private var backgroundPaused = false
     private var preferenceApplied = false
     private var vlcStarted = false
-    private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
+    private var now: TimeInterval { CACurrentMediaTime() }
 
     private override init() {
         super.init()
@@ -122,6 +123,7 @@ final class PlaybackSession: NSObject, VLCMediaPlayerDelegate {
         }
         if active, same(next), plan?.primary == address, failure == nil, !ended {
             // Moving from preview to full-screen must not reopen a recovered stream.
+            item = next // A downloaded copy can have different metadata from its NAS row.
             if restart { seek(to: 0) }
             return true
         }
@@ -250,8 +252,15 @@ final class PlaybackSession: NSObject, VLCMediaPlayerDelegate {
 
     // MARK: transport
 
-    var positionMs: Int64 { clock.pending ?? (rawPosition > 0 ? rawPosition : clock.position) }
-    var durationMs: Int64 { rawDuration > 0 ? rawDuration : clock.duration }
+    var positionMs: Int64 {
+        if let target = clock.pending { return target }
+        let time = rawPosition
+        return time > 0 ? time : clock.position
+    }
+    var durationMs: Int64 {
+        let length = rawDuration
+        return length > 0 ? length : clock.duration
+    }
     private var rawPosition: Int64 {
         let time: VLCTime? = player?.time
         return apple?.timeMs ?? max(0, Int64(time?.intValue ?? 0))
@@ -603,7 +612,8 @@ final class PlaybackOptions {
     private func showDetails() {
         guard let host = host else { return }
         var lines = ["\(session.mode.rawValue) · \(session.engineLabel)"]
-        if let size = session.apple?.size ?? session.player?.videoSize, size.width > 0, size.height > 0 {
+        if let size = session.apple?.size ?? session.player?.videoSize,
+           size.width > 0, size.height > 0, size.width < 1_000_000, size.height < 1_000_000 {
             lines.append("\(Int(size.width)) × \(Int(size.height))")
         }
         if let native = session.apple {
