@@ -930,7 +930,15 @@ final class MainViewController: BaseViewController, UITableViewDataSource, UITab
         begin(type == .music ? "My Music" : "My Videos", "Your local network media library")
         let list = UPnPBrowserView(host: self, type: type, onSettings: { [weak self] in
             self?.open(MediaServersViewController())
-        }, onPlay: { [weak self] item in self?.play(item, restart: false) })
+        }, onPlay: { [weak self] item in
+            MusicQueue.shared.clear()
+            self?.play(item, restart: false)
+        })
+        list.onPlayQueue = { [weak self] tracks, item in
+            guard let self = self, self.presentedViewController == nil else { return }
+            MusicQueue.shared.start(tracks, at: item)
+            self.play(item, restart: false)
+        }
         body.addSubview(list)
         body.onLayout = { pane in list.frame = pane.bounds }
     }

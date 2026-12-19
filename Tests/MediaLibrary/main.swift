@@ -54,6 +54,76 @@ rejects("Reject login pages") { try DownloadValidation.checkResponse(status: 200
 rejects("Reject empty files") { try DownloadValidation.checkResponse(status: 200, mime: "video/mp4", prefix: Data(), bytes: 0) }
 print("Media library parser, paging and download validation checks passed.")
 
+
+// Legacy servers and folder shortcuts share one on-device file.
+let legacy = """
+[{"id":"uuid:test","name":"NAS","descriptionURL":"http://nas/desc","controlURL":"http://nas/ctl","serviceType":"service"}]
+"""
+var savedServers = try JSONDecoder().decode([UPnPServer].self, from: Data(legacy.utf8))
+expect(savedServers[0].saved(for: .music).isEmpty, "3.16 server migration")
+let albums = UPnPFolder(type: .music, trail: [.init(id: "m", name: "Music"), .init(id: "A&B", name: "Albums")], isStart: true)
+let films = UPnPFolder(type: .videos, trail: [.init(id: "A&B", name: "Films")], isStart: true)
+try albums.update(serverID: server.id, in: &savedServers)
+try films.update(serverID: server.id, in: &savedServers)
+try albums.update(serverID: server.id, in: &savedServers)
+let encodedServers = try JSONEncoder().encode(savedServers)
+savedServers = try JSONDecoder().decode([UPnPServer].self, from: encodedServers)
+expect(savedServers[0].saved(for: .music) == [albums], "Music start survives relaunch without duplicates")
+expect(savedServers[0].saved(for: .videos) == [films], "Video start is independent even for the same ID")
+UPnPServer.connect(server, in: &savedServers)
+expect(savedServers.count == 1 && savedServers[0].descriptionURL == base, "Replace changed DHCP address")
+expect(savedServers[0].saved(for: .music).first == albums, "Shortcuts survive a new address")
+expect(albums.path(on: savedServers[0]).map { $0.name } == ["Music & Films", "Music", "Albums"], "Back stack follows server rename")
+expect(albums.path(on: savedServers[0]).map { $0.id } == ["0", "m", "A&B"], "Preserve opaque IDs")
+let second = UPnPServer(id: "uuid:second", name: "NAS 2", descriptionURL: URL(string: "http://second/desc")!,
+                        controlURL: URL(string: "http://second/ctl")!, serviceType: server.serviceType)
+UPnPServer.connect(second, in: &savedServers)
+let startAtRoot = UPnPFolder(type: .music, trail: [], isStart: true)
+try startAtRoot.update(serverID: second.id, in: &savedServers)
+expect(savedServers[0].saved(for: .music).first?.isStart == false, "Retain previous shortcut when changing start folder")
+expect(savedServers[0].saved(for: .videos) == [films], "Do not reset video start folder")
+expect(savedServers[1].saved(for: .music) == [startAtRoot] && startAtRoot.id == "0", "Start at another server root")
+try startAtRoot.update(serverID: second.id, in: &savedServers, remove: true)
+expect(savedServers[1].folders == nil, "Remove shortcut without removing the server")
+rejects("Missing servers cannot be restored by an old shortcut") {
+    try startAtRoot.update(serverID: "removed", in: &savedServers)
+}
+let newDevice = UPnPServer(id: "uuid:replacement", name: "Other", descriptionURL: base,
+                           controlURL: server.controlURL, serviceType: server.serviceType)
+UPnPServer.connect(newDevice, in: &savedServers)
+expect(savedServers.last?.folders == nil, "An unrelated device at the same address gets no old shortcuts")
+print("Saved folders, independent start locations and reconnection checks passed.")
+
+let versions = """
+<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/">
+<item id="artist-track"><dc:title>Title</dc:title><upnp:class>object.item.audioItem.musicTrack</upnp:class>
+<upnp:artist>Example Artist</upnp:artist>
+<res protocolInfo="http-get:*:image/jpeg:*">/cover.jpg</res>
+<res protocolInfo="http-get:*:audio/mpeg:DLNA.ORG_CI=1">/small.mp3</res>
+<res protocolInfo="http-get:*:audio/aac:*">/unknown.aac</res>
+<res protocolInfo="http-get:*:audio/flac:*"></res>
+<res protocolInfo="http-get:*:audio/flac:DLNA.ORG_CI=0">http://user:pass@nas/file</res>
+<res protocolInfo="HTTP-GET:*:AUDIO/FLAC:DLNA.ORG_PN=FLAC;DLNA.ORG_CI=0" bitsPerSample="24" sampleFrequency="96000">/master.flac</res>
+<res protocolInfo="http-get:*:audio/flac:*">/master.flac</res>
+</item>
+<item id="artist-track"><dc:title>Duplicate</dc:title></item>
+<item id="next"><dc:title>Next</dc:title><upnp:class>object.item.audioItem</upnp:class><res protocolInfo="http-get:*:audio/mpeg:DLNA.ORG_CI=1">/next.mp3</res></item>
+</DIDL-Lite>
+"""
+let variantPage = try UPnPClient.parsePage(soap(UPnPClient.escape(versions), returned: 3), base: base)
+let cleanEntries = variantPage.freshEntries(after: [])
+expect(cleanEntries.map { $0.id } == ["artist-track", "next"], "Deduplicate a single page in server order")
+expect(variantPage.freshEntries(after: cleanEntries).isEmpty, "Detect a repeated server page")
+let variant = cleanEntries[0]
+expect(variant.streams.map { $0.url.lastPathComponent } == ["master.flac", "unknown.aac", "small.mp3"],
+       "Original before alternatives, reject covers, empty and credential-bearing resources")
+expect(variant.streams.first?.label == "Original · FLAC · 24-bit · 96 kHz", "Display advertised format and sample rate")
+expect(cleanEntries[1].resource?.lastPathComponent == "next.mp3", "Serve a conversion when that is the only stream")
+expect(cleanEntries.filter { $0.matches(.music, query: "EXAMPLE") }.map { $0.id } == ["artist-track"], "Artist search")
+expect(!variant.matches(.videos, query: "Title"), "Search respects the selected media type")
+expect(!variantPage.hasMore(start: Int.max), "Do not overflow malformed paging numbers")
+print("Original resource selection, fallback versions and queue filtering checks passed.")
+
 let wifiIP = UPnPDiscovery.ipv4("192.168.1.20")!
 expect(UPnPDiscovery.isLocalPeer(UPnPDiscovery.ipv4("192.168.1.21")!, ip: wifiIP, mask: 0xffffff00), "Same Wi-Fi subnet")
 expect(UPnPDiscovery.isLocalPeer(UPnPDiscovery.ipv4("192.168.2.21")!, ip: wifiIP, mask: 0xffff0000), "Respect actual subnet, not a hard-coded /24")

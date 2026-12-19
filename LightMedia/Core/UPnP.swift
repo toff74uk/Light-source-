@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 #if canImport(FoundationXML)
 import FoundationXML
 #endif
@@ -15,21 +18,122 @@ struct UPnPServer: Codable, Equatable {
     let descriptionURL: URL
     let controlURL: URL
     let serviceType: String
+
+    // Optional so existing saved servers decode without a migration. Shortcuts
+    // share the server's atomic write and disappear when it is removed.
+    var folders: [UPnPFolder]? = nil
+
+    static func connect(_ candidate: UPnPServer, replacing old: UPnPServer? = nil,
+                        in servers: inout [UPnPServer]) {
+        var updated = candidate
+        // Reuse paths for a known UDN after an address change, never for a
+        // different device which happens to inherit the previous IP address.
+        updated.folders = servers.first { $0.id == candidate.id }?.folders
+        servers.removeAll {
+            $0.id == candidate.id || $0.id == old?.id || $0.descriptionURL == candidate.descriptionURL
+        }
+        servers.append(updated)
+    }
+
+    func saved(for type: LibraryMediaType) -> [UPnPFolder] {
+        (folders ?? []).filter { $0.type == type }
+    }
 }
 
-enum LibraryMediaType: String { case music, videos }
+enum LibraryMediaType: String, Codable { case music, videos }
+
+/// An opaque ContentDirectory object ID opens a folder directly. Ancestors
+/// support Back without repeating each network request on launch.
+struct UPnPFolder: Codable, Equatable {
+    struct Step: Codable, Equatable {
+        let id: String
+        let name: String
+    }
+    let type: LibraryMediaType
+    let trail: [Step] // below the root, so server renames show up everywhere
+    var isStart = false
+    var id: String { trail.last?.id ?? "0" }
+
+    func path(on server: UPnPServer) -> [Step] {
+        [Step(id: "0", name: server.name)] + trail
+    }
+
+    func update(serverID: String, in servers: inout [UPnPServer], remove: Bool = false) throws {
+        guard let index = servers.firstIndex(where: { $0.id == serverID }) else {
+            throw LibraryError("Save the server before adding this folder.")
+        }
+        guard trail.count <= 128, trail.allSatisfy({ !$0.id.isEmpty && $0.id.utf8.count <= 8192 }) else {
+            throw LibraryError("This folder path is too long or missing an identifier.")
+        }
+        if isStart && !remove {
+            for i in servers.indices {
+                guard var folders = servers[i].folders else { continue }
+                for j in folders.indices where folders[j].type == type { folders[j].isStart = false }
+                servers[i].folders = folders
+            }
+        }
+        var saved = servers[index].folders ?? []
+        saved.removeAll { $0.type == type && $0.id == id }
+        if !remove { saved.insert(self, at: 0) }
+        servers[index].folders = saved.isEmpty ? nil : saved
+    }
+}
+
+struct UPnPStream {
+    let url: URL
+    let mime: String
+    let converted: Bool?
+    let label: String
+
+    init?(_ node: MediaXML.Node, mediaClass: String, base: URL) {
+        let text = node.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let info = (node.attributes["protocolInfo"] ?? "").lowercased()
+            .split(separator: ":", maxSplits: 3, omittingEmptySubsequences: false)
+        guard !text.isEmpty, info.count >= 3, info[0] == "http-get",
+              let url = UPnPClient.httpURL(text, relativeTo: base) else { return nil }
+        let mime = String(info[2])
+        guard !mime.hasPrefix("image/"), !mime.hasPrefix("text/"),
+              !["application/x-subrip", "application/ttml+xml"].contains(mime),
+              !(mediaClass.contains("audioItem") && mime.hasPrefix("video/")),
+              !(mediaClass.contains("videoItem") && mime.hasPrefix("audio/")) else { return nil }
+        self.url = url
+        self.mime = mime
+        let flags = info.count == 4 ? info[3].split(separator: ";") : []
+        if flags.contains("dlna.org_ci=1") { converted = true }
+        else if flags.contains("dlna.org_ci=0") { converted = false }
+        else { converted = nil }
+        var parts: [String] = []
+        if let converted = converted { parts.append(converted ? "Converted" : "Original") }
+        if let format = mime.split(separator: "/").last, mime != "application/octet-stream", format != "*" {
+            parts.append(String(format.prefix(22)).uppercased())
+        } else if !url.pathExtension.isEmpty {
+            parts.append(String(url.pathExtension.prefix(12)).uppercased())
+        }
+        if let bits = Int(node.attributes["bitsPerSample"] ?? ""), (1...64).contains(bits) {
+            parts.append("\(bits)-bit")
+        }
+        if let hz = Int(node.attributes["sampleFrequency"] ?? ""), hz > 0 {
+            parts.append(String(format: "%g kHz", Double(hz) / 1000))
+        }
+        if let size = node.attributes["resolution"], size.count <= 16 { parts.append(size) }
+        label = parts.isEmpty ? "NAS stream" : parts.joined(separator: " · ")
+    }
+}
 
 struct UPnPEntry {
     let id: String
     let title: String
     let isFolder: Bool
     let mediaClass: String
-    let resource: URL?
-    let mimeType: String
+    let streams: [UPnPStream]
+    var resource: URL? { streams.first?.url }
+    var mimeType: String { streams.first?.mime ?? "" }
     let artwork: String
     let artist: String
 
-    func matches(_ type: LibraryMediaType) -> Bool {
+    func matches(_ type: LibraryMediaType, query: String = "") -> Bool {
+        guard query.isEmpty || title.localizedCaseInsensitiveContains(query) ||
+            artist.localizedCaseInsensitiveContains(query) else { return false }
         if isFolder { return true }
         return type == .music ? mediaClass.contains("audioItem") || mimeType.hasPrefix("audio/")
             : mediaClass.contains("videoItem") || mimeType.hasPrefix("video/")
@@ -43,7 +147,13 @@ struct UPnPPage {
 
     func hasMore(start: Int) -> Bool {
         // Some servers report an unknown total as zero. Fetch until an empty page.
-        return returned > 0 && (total == 0 || start + returned < total)
+        return returned > 0 && start >= 0 && start <= Int.max - returned &&
+            (total == 0 || start + returned < total)
+    }
+
+    func freshEntries(after existing: [UPnPEntry]) -> [UPnPEntry] {
+        var seen = Set(existing.map { $0.id })
+        return entries.filter { seen.insert($0.id).inserted }
     }
 }
 
@@ -78,7 +188,10 @@ final class MediaXML: NSObject, XMLParserDelegate {
         let parser = XMLParser(data: data)
         parser.shouldResolveExternalEntities = false
         parser.delegate = delegate
-        guard parser.parse() else { throw LibraryError("The server did not return a valid UPnP media response.") }
+        guard parser.parse(), parser.parserError == nil, delegate.stack.count == 1,
+              delegate.root.children.count == 1 else {
+            throw LibraryError("The server did not return a valid UPnP media response.")
+        }
         return delegate.root
     }
     func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
@@ -200,20 +313,22 @@ enum UPnPClient {
         let nodes = parsed.descendants("DIDL-Lite").first?.children ?? []
         var entries: [UPnPEntry] = []
         for node in nodes where node.name == "container" || node.name == "item" {
-            guard let id = node.attributes["id"] else { continue }
-            let resources = node.children.filter { $0.name == "res" }
-            // Prefer an original HTTP resource over thumbnail/alternate protocols.
-            let resource = resources.first {
-                let protocolInfo = $0.attributes["protocolInfo"] ?? ""
-                return protocolInfo.hasPrefix("http-get:") && !protocolInfo.contains(":image/") && httpURL($0.text.trimmingCharacters(in: .whitespacesAndNewlines), relativeTo: base) != nil
+            guard let id = node.attributes["id"], !id.isEmpty else { continue }
+            let mediaClass = node.value("class")
+            // DLNA.ORG_CI indicates whether the NAS converted a resource.
+            // Prefer explicit originals, then unmarked resources, then conversions.
+            let resources = node.children.filter { $0.name == "res" }.compactMap {
+                UPnPStream($0, mediaClass: mediaClass, base: base)
             }
-            let info = resource?.attributes["protocolInfo"]?.split(separator: ":", omittingEmptySubsequences: false) ?? []
+            var seen = Set<URL>()
+            let streams = [false, nil, true].flatMap { flag in
+                resources.filter { $0.converted == flag && seen.insert($0.url).inserted }
+            }
             let title = node.value("title")
             let art = httpURL(node.value("albumArtURI"), relativeTo: base)
             entries.append(UPnPEntry(id: id, title: title.isEmpty ? "Untitled" : title,
-                isFolder: node.name == "container", mediaClass: node.value("class"),
-                resource: resource.flatMap { httpURL($0.text.trimmingCharacters(in: .whitespacesAndNewlines), relativeTo: base) },
-                mimeType: info.count > 2 ? String(info[2]) : "", artwork: node.value("albumArtURI").isEmpty ? "" : art?.absoluteString ?? "",
+                isFolder: node.name == "container", mediaClass: mediaClass, streams: streams,
+                artwork: node.value("albumArtURI").isEmpty ? "" : art?.absoluteString ?? "",
                 artist: node.value("artist")))
         }
         return UPnPPage(entries: entries, returned: max(0, Int(response.value("NumberReturned")) ?? nodes.count),

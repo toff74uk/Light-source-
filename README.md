@@ -1,5 +1,15 @@
 # Light Media for iOS
 
+## 3.17 · iPhone playback and saved folders
+
+* **Saved folders.** In My Music or My Videos, open a UPnP folder and use Folders to save it. Choose a different start folder in each section. A saved location opens directly without waiting for multicast discovery. If a server moves, reconnect it. This works with an existing server even when discovery is unavailable.
+* **Music queue.** Hold a track, choose Play from here, then Queue to jump to another track, shuffle or repeat. The list follows the loaded, filtered folder in server order. Load additional pages first if you want to include them. Previous restarts after three seconds. The queue lasts for this session. A single tap still plays one item.
+* **Player.** Double-tap the left or right side of seekable media for ten seconds back or ahead. Double-tap the centre to pause or resume. In live TV the whole surface toggles play/pause on a double tap. A single tap still shows controls. Preview and full screen share the same player.
+* **Compatibility.** Automatic mode chooses between AVPlayer and the existing MobileVLCKit. It can retry a compatible alternate engine or the provider's other live format after a failure. Automatic recovery is bounded. Manual selection is per item. The route under the title identifies the engine and the file or stream type, not the detected video codec. Use playback settings for details or a manual switch. Audio and subtitle timing adjustments are available under VLC. For servers offering multiple resources, hold the file for alternatives.
+* Seeking depends on source support. The app does not transcode or remove DRM. Remote servers, device hardware, bandwidth and individual tracks can still limit playback. Existing provider logins, multicast entitlement settings and Apple signing choices are unchanged.
+
+Before release, try a seekable MP4, a multi-track MKV, an HLS channel and a multi-page NAS album on a real phone. Check preview handoff, seeking, interruptions, unplugging headphones, locked-screen queue playback and disconnect/reconnect. Test saved-folder recovery after a server restart and confirm that switching between videos and music keeps each location independent.
+
 ## Network media discovery (3.16)
 
 Bonjour discovery is available without the multicast entitlement for the declared

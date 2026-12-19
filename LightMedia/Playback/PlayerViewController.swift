@@ -35,7 +35,20 @@ final class PlayerViewController: BaseViewController {
     private let spinner = UIActivityIndicatorView(style: .large)
     private let titleBar = GradientView()
     private let titleLabel = Ui.label("", 17, .white, lines: 1)
-    private let backButton = LMButton("‹ Back to menu")
+    private let backButton = LMButton("‹  Browse")
+    private let routeLabel = Ui.label("", 11, UIColor(white: 0.83, alpha: 1), lines: 1)
+    private let accentDot = UIView()
+    private let ink = UIColor(argb: 0xed191d23)
+    private let accent = UIColor(argb: 0xff56c3ff)
+    private let feedback = Ui.label("", 18, .white, lines: 1)
+    private var feedbackWork: DispatchWorkItem?
+    private let queueButton = LMButton("Queue")
+    private let musicCover = ArtView()
+    private let trackTitle = Ui.label("", 23, .white, lines: 2)
+    private let trackInfo = Ui.label("", 14, UIColor(white: 0.8, alpha: 1), lines: 1)
+    private let coverLoader = Artwork(allowHttp: true)
+    private var queue: MusicQueue { .shared }
+    private var queued: Bool { item.kind == .AUDIO && queue.list?.current == item }
     private let settingsButton = LMButton("Settings")
     private let nextButton = LMButton("Next episode ›")
 
@@ -110,18 +123,21 @@ final class PlayerViewController: BaseViewController {
         host.backgroundColor = .black
         view.addSubview(host)
         if item.kind == .AUDIO {
-            let note = UIImageView(image: UIImage(systemName: "music.note"))
-            note.tintColor = Ui.cyan.withAlphaComponent(0.35)
-            note.contentMode = .scaleAspectFit
-            note.translatesAutoresizingMaskIntoConstraints = false
-            view.addSubview(note)
-            NSLayoutConstraint.activate([
-                note.centerXAnchor.constraint(equalTo: view.centerXAnchor), note.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-                note.widthAnchor.constraint(equalToConstant: 100), note.heightAnchor.constraint(equalToConstant: 100)
-            ])
+            musicCover.squarePlaceholder = true
+            musicCover.layer.cornerRadius = 8
+            trackTitle.font = Ui.font(23, bold: true)
+            trackTitle.adjustsFontSizeToFitWidth = true
+            trackTitle.minimumScaleFactor = 0.76
+            [musicCover, trackTitle, trackInfo].forEach { view.addSubview($0) }
+            updateTrack()
         }
         touchLayer.backgroundColor = .clear
-        touchLayer.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(screenTapped)))
+        let single = UITapGestureRecognizer(target: self, action: #selector(screenTapped))
+        let double = UITapGestureRecognizer(target: self, action: #selector(doubleTapped(_:)))
+        double.numberOfTapsRequired = 2
+        single.require(toFail: double)
+        touchLayer.addGestureRecognizer(single)
+        touchLayer.addGestureRecognizer(double)
         view.addSubview(touchLayer)
         spinner.color = .white
         spinner.hidesWhenStopped = true
@@ -131,21 +147,37 @@ final class PlayerViewController: BaseViewController {
         titleBar.isUserInteractionEnabled = false
         titleBar.isHidden = true
         view.addSubview(titleBar)
-        titleLabel.text = titleText
+        titleLabel.text = item.kind == .AUDIO ? "My Music" : titleText
         titleBar.addSubview(titleLabel)
+        titleBar.addSubview(routeLabel)
+        accentDot.backgroundColor = accent
+        accentDot.layer.cornerRadius = 3
+        titleBar.addSubview(accentDot)
+        feedback.backgroundColor = ink
+        feedback.layer.cornerRadius = 8
+        feedback.clipsToBounds = true
+        feedback.textAlignment = .center
+        feedback.isHidden = true
+        feedback.isUserInteractionEnabled = false
+        view.addSubview(feedback)
 
-        settingsButton.setImage(Icons.image("settings", size: 20, colour: Ui.text), for: .normal)
+        settingsButton.setImage(Icons.image("settings", size: 20, colour: .white), for: .normal)
         settingsButton.imageEdgeInsets = UIEdgeInsets(top: 0, left: -4, bottom: 0, right: 4)
         settingsButton.action = { [weak self] in self?.cancelHide(); self?.options.show() }
         settingsButton.accessibilityLabel = "Playback settings"
         nextButton.action = { [weak self] in self?.nextEpisode() }
-        [settingsButton, nextButton].forEach { $0.isHidden = true; view.addSubview($0) }
+        queueButton.action = { [weak self] in self?.showQueue() }
+        [settingsButton, nextButton, queueButton].forEach { $0.isHidden = true; view.addSubview($0) }
+        [backButton, settingsButton, nextButton, queueButton].forEach {
+            $0.whiteText = true
+            $0.fillOverride = ink
+            $0.layer.cornerRadius = 8
+        }
 
         buildTransport()
         buildLiveControls()
         buildErrors()
 
-        backButton.fillOverride = UIColor(argb: 0xcc13263b)
         backButton.whiteText = true
         backButton.titleLabel?.numberOfLines = 1
         backButton.accessibilityLabel = "Back to menu"
@@ -156,7 +188,7 @@ final class PlayerViewController: BaseViewController {
                                                name: PlaybackSession.changed, object: nil)
     }
 
-    deinit { NotificationCenter.default.removeObserver(self) }
+    deinit { NotificationCenter.default.removeObserver(self); coverLoader.close() }
 
     private func buildTransport() {
         bottomBar.set([UIColor(argb: 0x00000000), UIColor(argb: 0xcc000000)], diagonal: false)
@@ -169,12 +201,12 @@ final class PlayerViewController: BaseViewController {
         }
         rewind.accessibilityLabel = "Back 10 seconds"
         forward.accessibilityLabel = "Forward 30 seconds"
-        rewind.action = { [weak self] in self?.skip(-10_000) }
-        forward.action = { [weak self] in self?.skip(30_000) }
+        rewind.action = { [weak self] in self?.transport(forward: false) }
+        forward.action = { [weak self] in self?.transport(forward: true) }
         elapsed.textAlignment = .right
         elapsed.font = UIFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
         remaining.font = UIFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
-        scrubber.minimumTrackTintColor = .white
+        scrubber.minimumTrackTintColor = accent
         scrubber.maximumTrackTintColor = UIColor.white.withAlphaComponent(0.3)
         scrubber.accessibilityLabel = "Playback position"
         scrubber.addTarget(self, action: #selector(scrubStarted), for: .touchDown)
@@ -211,6 +243,8 @@ final class PlayerViewController: BaseViewController {
             b.frame = CGRect(x: 20 + CGFloat(n) * 88, y: 72, width: 48, height: 48)
             liveBar.addSubview(b)
         }
+        liveBar.backgroundColor = ink
+        liveBar.layer.cornerRadius = 12
         liveBar.isHidden = true
         view.addSubview(liveBar)
     }
@@ -236,19 +270,29 @@ final class PlayerViewController: BaseViewController {
         touchLayer.frame = view.bounds
         if session.surface.superview === host { session.surface.frame = host.bounds }
         spinner.center = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
-        backButton.frame = CGRect(x: safe.minX + 12, y: 8, width: 156, height: 48)
-        titleBar.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: 64)
-        let titleX = safe.minX + 180
-        titleLabel.frame = CGRect(x: titleX, y: 14, width: max(0, safe.maxX - 12 - titleX), height: 36)
-
+        backButton.frame = CGRect(x: safe.minX + 12, y: safe.minY + 8, width: 100, height: 46)
+        titleBar.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: safe.minY + 78)
         var right = safe.maxX - 12
-        if !nextButton.isHidden || (item.kind == .EPISODE && item.downloadID.isEmpty) {
-            nextButton.frame = CGRect(x: right - 180, y: 62, width: 180, height: 48)
-            right -= 180 + Ui.gap
+        for (button, width) in [(settingsButton, CGFloat(108)), (nextButton, CGFloat(132)), (queueButton, CGFloat(95))] where !button.isHidden {
+            button.frame = CGRect(x: right - width, y: safe.minY + 8, width: width, height: 46)
+            right -= width + Ui.gap
         }
-        settingsButton.frame = CGRect(x: right - 138, y: 62, width: 138, height: 48)
+        let titleX = backButton.frame.maxX + 16
+        let available = max(0, right - titleX - 8)
+        titleLabel.frame = CGRect(x: titleX, y: safe.minY + 9, width: available, height: 24)
+        accentDot.frame = CGRect(x: titleX, y: safe.minY + 40, width: 6, height: 6)
+        routeLabel.frame = CGRect(x: titleX + 12, y: safe.minY + 33, width: max(0, available - 12), height: 20)
+        feedback.frame = CGRect(x: safe.midX - 78, y: safe.midY - 24, width: 156, height: 48)
+        if item.kind == .AUDIO {
+            let side = min(196, safe.height - 152)
+            let start = safe.midX - min(280, safe.width * 0.41)
+            musicCover.frame = CGRect(x: start, y: safe.midY - 8 - side / 2, width: side, height: side)
+            let x = musicCover.frame.maxX + 24
+            trackTitle.frame = CGRect(x: x, y: safe.midY - 52, width: safe.maxX - x - 32, height: 60)
+            trackInfo.frame = CGRect(x: x, y: safe.midY + 14, width: trackTitle.frame.width, height: 22)
+        }
 
-        let barHeight: CGFloat = 84
+        let barHeight: CGFloat = 82 + view.safeAreaInsets.bottom
         bottomBar.frame = CGRect(x: 0, y: view.bounds.height - barHeight, width: view.bounds.width, height: barHeight)
         let left = safe.minX + 12, usable = safe.width - 24
         let baseline: CGFloat = 26
@@ -259,12 +303,12 @@ final class PlayerViewController: BaseViewController {
         remaining.frame = CGRect(x: left + usable - 58, y: baseline, width: 58, height: 48)
         scrubber.frame = CGRect(x: left + 242, y: baseline, width: max(40, usable - 242 - 66), height: 48)
 
-        liveBar.frame = CGRect(x: view.bounds.midX - 132, y: view.bounds.midY - 60, width: 264, height: 120)
+        liveBar.frame = CGRect(x: safe.midX - 132, y: safe.midY - 64, width: 264, height: 128)
 
         let width = min(470, safe.width - 40)
-        let textHeight = errorLabel.sizeThatFits(CGSize(width: width - 48, height: 400)).height
+        let textHeight = min(max(44, safe.height - 178), errorLabel.sizeThatFits(CGSize(width: width - 48, height: 400)).height)
         let height = 18 + textHeight + 12 + 48 + Ui.gap + 48 + 18
-        errors.frame = CGRect(x: view.bounds.midX - width / 2, y: max(4, view.bounds.midY - height / 2), width: width, height: height)
+        errors.frame = CGRect(x: safe.midX - width / 2, y: max(safe.minY + 4, safe.midY - height / 2), width: width, height: height)
         errorLabel.frame = CGRect(x: 24, y: 18, width: width - 48, height: textHeight)
         retryButton.frame = CGRect(x: 24, y: errorLabel.frame.maxY + 12, width: width - 48, height: 48)
         leaveButton.frame = CGRect(x: 24, y: retryButton.frame.maxY + Ui.gap, width: width - 48, height: 48)
@@ -305,10 +349,22 @@ final class PlayerViewController: BaseViewController {
 
     @objc private func sessionChanged() {
         guard isViewLoaded, !closed else { return }
+        if item.kind == .AUDIO, let current = session.item, current.kind == .AUDIO,
+           current != item, queue.list?.current == current {
+            item = current
+            scrubbing = false
+            errors.isHidden = true
+            endHandled = false
+            updateTrack()
+            showControls(autoHide: false)
+        }
+        guard session.same(item) else { return }
+        if !session.ended { endHandled = false }
+        if session.failure == nil { errors.isHidden = true }
         if let message = session.failure, session.same(item) {
             showPlaybackFailure(message)
         }
-        if session.started || session.failure != nil || !session.active { spinner.stopAnimating() }
+        if session.started || !session.wantsPlay || session.failure != nil || !session.active { spinner.stopAnimating() }
         else if errors.isHidden { spinner.startAnimating() }
         if session.ended && !endHandled && session.same(item) {
             endHandled = true
@@ -323,6 +379,10 @@ final class PlayerViewController: BaseViewController {
     }
 
     private func togglePlay() {
+        if queued, session.ended, let index = queue.list?.index {
+            queue.play(index)
+            return
+        }
         if session.ended && !isLive {
             restart = true
             createPlayer()
@@ -330,6 +390,66 @@ final class PlayerViewController: BaseViewController {
         }
         if session.wantsPlay { session.pause() } else { session.play() }
         refresh()
+    }
+
+    private func transport(forward: Bool) {
+        if queued { queue.step(forward: forward) }
+        else { skip(forward ? 30_000 : -10_000) }
+    }
+
+    private func updateTrack() {
+        titleLabel.text = "My Music"
+        trackTitle.text = item.name
+        trackInfo.text = [item.plot, item.category].filter { !$0.isEmpty }.joined(separator: "  ·  ")
+        var artworkAllowed = true
+        if let url = URL(string: item.image), url.scheme?.lowercased() == "http" {
+            let source = URL(string: item.sourceURL)
+            if !item.id.hasPrefix("upnp:") || url.host == nil || url.host?.lowercased() != source?.host?.lowercased() {
+                artworkAllowed = false
+            }
+        }
+        if artworkAllowed { coverLoader.load(musicCover, item) }
+        else { musicCover.tagKey = item.key; musicCover.bind(item.name, nil) }
+    }
+
+    private func showQueue() {
+        guard let list = queue.list, queued else { return }
+        cancelHide()
+        let picker = PickerViewController()
+        picker.heading = "Queue  ·  \(list.index + 1) of \(list.order.count)"
+        picker.rows = list.tracks.map { $0.name }
+        picker.selected = list.index
+        picker.searchable = list.order.count > 10
+        picker.onPick = { [weak self] in self?.queue.play($0) }
+        picker.buttons = [
+            (list.shuffled ? "Original order" : "Shuffle", { [weak self] in self?.queue.toggleShuffle() }),
+            (list.repeatAll ? "Repeat off" : "Repeat all", { [weak self] in self?.queue.toggleRepeat() }),
+            ("Done", nil)
+        ]
+        picker.onClose = { [weak self] in self?.refresh() }
+        present(picker, animated: true)
+    }
+
+    @objc private func doubleTapped(_ tap: UITapGestureRecognizer) {
+        guard errors.isHidden, session.active else { return }
+        let x = tap.location(in: touchLayer).x / max(1, touchLayer.bounds.width)
+        let message: String
+        if !isLive, session.durationMs > 0, x < 0.36 || x > 0.64 {
+            let delta: Int64 = x < 0.5 ? -10_000 : 10_000
+            session.seek(to: session.positionMs + delta)
+            message = delta < 0 ? "−10 seconds" : "+10 seconds"
+        } else {
+            togglePlay()
+            message = session.wantsPlay ? "Play" : "Pause"
+        }
+        feedbackWork?.cancel()
+        feedback.text = message
+        feedback.isHidden = false
+        let work = DispatchWorkItem { [weak self] in self?.feedback.isHidden = true }
+        feedbackWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7, execute: work)
+        refresh()
+        if controlsVisible || !liveBar.isHidden { resetHide() }
     }
 
     private func skip(_ delta: Int64) {
@@ -347,6 +467,21 @@ final class PlayerViewController: BaseViewController {
 
     private func refresh() {
         let paused = !session.wantsPlay || session.ended
+        let detail = session.recoveryNote ?? session.engineLabel
+        if queued, let list = queue.list {
+            let shuffle = list.shuffled ? " · Shuffle" : ""
+            let loop = list.repeatAll ? " · Repeat" : ""
+            routeLabel.text = "\(list.index + 1)/\(list.order.count) · " + detail + shuffle + loop
+            rewind.title = "Prev"
+            rewind.accessibilityLabel = "Restart track or play previous"
+            forward.title = "Next"
+            forward.accessibilityLabel = "Next track"
+            forward.isEnabled = list.next != nil
+        } else {
+            routeLabel.text = detail
+            rewind.isEnabled = session.durationMs > 0
+            forward.isEnabled = session.durationMs > 0
+        }
         if isLive {
             livePause?.setAction(paused ? "Play" : "Pause", paused ? "play" : "pause")
             return
@@ -394,6 +529,7 @@ final class PlayerViewController: BaseViewController {
         bottomBar.isHidden = false
         titleBar.isHidden = false
         settingsButton.isHidden = false
+        queueButton.isHidden = !queued
         if item.kind == .EPISODE && item.downloadID.isEmpty { nextButton.isHidden = false }
         view.setNeedsLayout()
         refresh()
@@ -407,6 +543,7 @@ final class PlayerViewController: BaseViewController {
         bottomBar.isHidden = true
         titleBar.isHidden = true
         settingsButton.isHidden = true
+        queueButton.isHidden = true
         nextButton.isHidden = true
     }
 
@@ -414,6 +551,7 @@ final class PlayerViewController: BaseViewController {
 
     private func resetHide() {
         cancelHide()
+        guard item.kind != .AUDIO else { return }
         let work = DispatchWorkItem { [weak self] in
             guard let self = self, self.presentedViewController == nil, !self.scrubbing else { return }
             if self.isLive { self.hideLiveControls() } else { self.hideControls() }
@@ -585,7 +723,8 @@ final class PlayerViewController: BaseViewController {
     private func showPlaybackFailure(_ message: String) {
         if !errors.isHidden { return }
         spinner.stopAnimating()
-        errorLabel.text = message + (isLive ? "\n\nLive stream format: " + store.liveFormat.uppercased() : "")
+        errorLabel.text = message + (session.engineLabel.isEmpty ? "" : "\n" + session.engineLabel)
+        retryButton.title = session.canRetry ? "Retry automatically" : "Restart playback"
         errors.isHidden = false
         liveBar.isHidden = true
         view.setNeedsLayout()
@@ -593,8 +732,14 @@ final class PlayerViewController: BaseViewController {
 
     private func restartPlayback() {
         errors.isHidden = true
-        session.stop()
-        createPlayer()
+        if session.canRetry {
+            session.retry()
+            session.attach(to: host)
+            sessionChanged()
+        } else {
+            session.stop()
+            createPlayer()
+        }
         if isLive { showLiveControls() } else { showControls() }
     }
 

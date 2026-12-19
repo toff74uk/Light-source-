@@ -11,10 +11,9 @@ enum MediaServers {
         try JSONEncoder().encode(servers).write(to: file, options: .atomic)
         NotificationCenter.default.post(name: changed, object: nil)
     }
-    static func add(_ server: UPnPServer) throws {
+    static func add(_ server: UPnPServer, replacing old: UPnPServer? = nil) throws {
         var servers = all()
-        servers.removeAll { $0.id == server.id || $0.descriptionURL == server.descriptionURL }
-        servers.append(server)
+        UPnPServer.connect(server, replacing: old, in: &servers)
         try save(servers)
     }
 }
@@ -76,7 +75,8 @@ class MediaListView: UIView, UITableViewDataSource, UITableViewDelegate {
         cell.detailTextLabel?.font = Ui.font(11)
         cell.imageView?.image = UIImage(systemName: row.icon)
         cell.imageView?.tintColor = Ui.text
-        cell.accessoryType = .disclosureIndicator
+        cell.tintColor = Ui.text
+        cell.accessoryType = row.options == nil ? .disclosureIndicator : .detailButton
         let selected = UIView(); selected.backgroundColor = Ui.active; cell.selectedBackgroundView = selected
         cell.accessibilityLabel = row.title + ". " + row.subtitle
         return cell
@@ -84,6 +84,10 @@ class MediaListView: UIView, UITableViewDataSource, UITableViewDelegate {
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: false)
         rows[indexPath.row].action()
+    }
+    func tableView(_ tableView: UITableView, accessoryButtonTappedForRowWith indexPath: IndexPath) {
+        guard rows.indices.contains(indexPath.row) else { return }
+        rows[indexPath.row].options?()
     }
     @objc private func held(_ recognizer: UILongPressGestureRecognizer) {
         guard recognizer.state == .began, let index = table.indexPathForRow(at: recognizer.location(in: table)) else { return }
@@ -218,12 +222,8 @@ final class MediaServersViewController: PageViewController {
                 var server = try await UPnPClient.connect(address)
                 try Task.checkCancellation()
                 guard let self = self else { return }
-                if let old = old {
-                    server.name = old.name
-                    var servers = MediaServers.all().filter { $0.id != old.id && $0.id != server.id }
-                    servers.append(server)
-                    try MediaServers.save(servers)
-                } else { try MediaServers.add(server) }
+                if let old = old { server.name = old.name }
+                try MediaServers.add(server, replacing: old)
                 self.busy = false; self.reload()
                 Ui.toast("Connected · " + server.name)
             } catch is CancellationError { return }
@@ -249,7 +249,7 @@ final class MediaServersViewController: PageViewController {
                 }
             case 1: self.addServer(server)
             default:
-                Ui.confirm(self, title: "Remove \(server.name)?", message: "Files on your NAS and completed downloads stay untouched.", ok: "Remove") { [weak self] in
+                Ui.confirm(self, title: "Remove \(server.name)?", message: "This removes the connection and its folder shortcuts. Your NAS files and downloads stay on their devices.", ok: "Remove") { [weak self] in
                     do { try MediaServers.save(MediaServers.all().filter { $0.id != server.id }); self?.reload() }
                     catch { Ui.toast("Could not remove the connection") }
                 }
@@ -262,9 +262,12 @@ final class UPnPBrowserView: MediaListView {
     private weak var host: UIViewController?
     private let type: LibraryMediaType
     private let onPlay: (MediaItem) -> Void
+    var onPlayQueue: (([MediaItem], MediaItem) -> Void)?
     private let onSettings: () -> Void
     private var server: UPnPServer?
-    private var path: [(id: String, name: String)] = []
+    private var path: [UPnPFolder.Step] = []
+    private var opened = false
+    private var loadFailed = false
     private var entries: [UPnPEntry] = []
     private var offset = 0
     private var more = false
@@ -285,7 +288,7 @@ final class UPnPBrowserView: MediaListView {
             LMButton("‹ Back") { [weak self] in self?.back() },
             LMButton("Refresh") { [weak self] in self?.refresh() },
             LMButton("Search") { [weak self] in self?.search() },
-            LMButton("＋ Server", action: onSettings)
+            LMButton("＋ Server") { [weak self] in self?.folderMenu() }
         ])
         NotificationCenter.default.addObserver(self, selector: #selector(serversChanged), name: MediaServers.changed, object: nil)
         showServers()
@@ -297,7 +300,12 @@ final class UPnPBrowserView: MediaListView {
         if window == nil {
             if searching { hasSearched = false }
             stopDiscovery()
-        } else if server == nil && !hasSearched {
+        } else if !opened {
+            opened = true
+            if let start = shortcuts().first(where: { $0.folder.isStart }) {
+                openServer(start.server, folder: start.folder)
+            } else { showServers() }
+        } else if server == nil && !hasSearched && MediaServers.all().isEmpty {
             searchNetwork()
         }
     }
@@ -306,12 +314,21 @@ final class UPnPBrowserView: MediaListView {
         NotificationCenter.default.removeObserver(self)
     }
     @objc private func serversChanged() {
-        if server == nil { renderServers() }
+        guard let current = server else { renderServers(); return }
+        guard let updated = MediaServers.all().first(where: { $0.id == current.id }) else {
+            showServers()
+            return
+        }
+        server = updated
+        if !path.isEmpty { path[0] = .init(id: "0", name: updated.name) }
+        if updated.controlURL != current.controlURL || updated.serviceType != current.serviceType ||
+            updated.descriptionURL != current.descriptionURL { refresh() }
+        else if !loading && !loadFailed { render() }
     }
     private func showServers() {
         task?.cancel(); ticket += 1; loading = false; server = nil; path = []; entries = []; query = ""
         renderServers()
-        if window != nil && !hasSearched { searchNetwork() }
+        if window != nil && !hasSearched && MediaServers.all().isEmpty { searchNetwork() }
     }
     private func stopDiscovery() {
         discovery?.cancel(); discovery = nil; searching = false
@@ -346,14 +363,27 @@ final class UPnPBrowserView: MediaListView {
         buttons[1].title = searching ? "Searching…" : "Find servers"
         buttons[1].isEnabled = !searching
         buttons[2].isEnabled = false
+        buttons[3].title = "＋ Server"
         let saved = MediaServers.all()
         func matches(_ a: UPnPServer, _ b: UPnPServer) -> Bool {
             a.id == b.id || a.descriptionURL == b.descriptionURL
         }
         if searching { hint.text = "Searching Wi-Fi for media and file servers…" }
         else if !searchMessage.isEmpty { hint.text = searchMessage }
-        else { hint.text = "Choose a server or tap Find servers. Use ＋ Server to add manually." }
-        rows = saved.map { old in
+        else { hint.text = saved.isEmpty ? "Choose a server or tap Find servers. Use ＋ Server to add manually." :
+                "Open a server, then choose Folders to save a shortcut or set a start folder." }
+        rows = shortcuts(in: saved).map { shortcut in
+            let folder = shortcut.folder
+            let server = shortcut.server
+            let path = folder.path(on: server)
+            let detail = path.dropLast().map { $0.name }.joined(separator: " › ")
+            return Row(title: path.last?.name ?? server.name,
+                       subtitle: (folder.isStart ? "Start folder" : "Saved folder") + (detail.isEmpty ? "" : " · " + detail),
+                       icon: folder.isStart ? "house.fill" : "folder.fill",
+                       action: { [weak self] in self?.openServer(server, folder: folder) },
+                       options: { [weak self] in self?.folderOptions(folder, server: server) })
+        }
+        rows += saved.map { old in
             let found = discovered.first { matches(old, $0) }
             var selected = found ?? old
             selected.name = old.name
@@ -415,18 +445,89 @@ final class UPnPBrowserView: MediaListView {
             self.onPlay(item)
         }
     }
-    private func openServer(_ selected: UPnPServer) {
+    private func openServer(_ candidate: UPnPServer, folder: UPnPFolder? = nil) {
         if searching { hasSearched = false }
         stopDiscovery()
+        var selected = candidate
+        if folder != nil, let fresh = discovered.first(where: { $0.id == candidate.id }) {
+            selected = fresh
+            selected.name = candidate.name
+        }
         // Persist only a server the user selects; reuse its stable UPnP ID and
         // preferred name when discovery finds a changed DHCP address.
+        server = nil
         if !MediaServers.all().contains(selected) {
             do { try MediaServers.add(selected) }
             catch { Ui.toast("Could not save this server; you can still browse it.") }
         }
-        server = selected
-        path = [("0", selected.name)]
+        server = MediaServers.all().first { $0.id == selected.id } ?? selected
+        path = (folder ?? UPnPFolder(type: type, trail: [])).path(on: selected)
+        query = ""
         refresh()
+    }
+
+    private func shortcuts(in servers: [UPnPServer] = MediaServers.all()) -> [(server: UPnPServer, folder: UPnPFolder)] {
+        servers.flatMap { server in server.saved(for: type).map { (server, $0) } }
+    }
+
+    private var libraryName: String { type == .music ? "My Music" : "My Videos" }
+
+    private func folderMenu() {
+        guard let server = server else { onSettings(); return }
+        let current = UPnPFolder(type: type, trail: Array(path.dropFirst()))
+        let saved = server.saved(for: type).first { $0.id == current.id }
+        folderOptions(saved ?? current, server: server, browsing: true)
+    }
+
+    private func folderOptions(_ folder: UPnPFolder, server: UPnPServer, browsing: Bool = false) {
+        guard let host = host else { return }
+        let saved = server.saved(for: type).contains { $0.id == folder.id }
+        var options: [(String, () -> Void)] = []
+        if !browsing {
+            options.append(("Open folder", { [weak self] in self?.openServer(server, folder: folder) }))
+        }
+        if saved || (!loading && !loadFailed) {
+            if !saved {
+                options.append(("Save this folder", { [weak self] in self?.save(folder, on: server) }))
+            }
+            let label = folder.isStart ? "Clear start folder" : "Set as start folder for " + libraryName
+            options.append((label, { [weak self] in
+                var updated = folder
+                updated.isStart.toggle()
+                self?.save(updated, on: server)
+            }))
+            if saved {
+                options.append(("Remove shortcut", { [weak self] in self?.save(folder, on: server, remove: true) }))
+            }
+        }
+        if browsing {
+            options.append(("All servers", { [weak self] in self?.showServers() }))
+            for shortcut in shortcuts() where shortcut.server.id != server.id || shortcut.folder.id != folder.id {
+                let names = shortcut.folder.path(on: shortcut.server).map { $0.name }
+                options.append(((shortcut.folder.isStart ? "★ " : "") + names.joined(separator: " › "), { [weak self] in
+                    self?.openServer(shortcut.server, folder: shortcut.folder)
+                }))
+            }
+        }
+        Ui.choose(host, title: folder.trail.last?.name ?? server.name, items: options.map { $0.0 }) {
+            options[$0].1()
+        }
+    }
+
+    private func save(_ folder: UPnPFolder, on server: UPnPServer, remove: Bool = false) {
+        do {
+            var servers = MediaServers.all()
+            try folder.update(serverID: server.id, in: &servers, remove: remove)
+            try MediaServers.save(servers)
+            if remove { Ui.toast("Folder shortcut removed") }
+            else if folder.isStart { Ui.toast(libraryName + " will open here") }
+            else if server.saved(for: type).contains(where: { $0.id == folder.id && $0.isStart }) {
+                Ui.toast("Start folder cleared · shortcut kept")
+            }
+            else { Ui.toast("Folder saved to " + libraryName) }
+        } catch {
+            Ui.toast((error as? LibraryError)?.message ?? "Could not save folder changes.")
+        }
     }
     private func back() {
         if path.count <= 1 { showServers() }
@@ -437,12 +538,14 @@ final class UPnPBrowserView: MediaListView {
         buttons[1].title = "Refresh"
         buttons[1].isEnabled = true
         buttons[2].isEnabled = true
+        buttons[3].title = "Folders"
+        table.setContentOffset(.zero, animated: false)
         task?.cancel(); ticket += 1; loading = false; entries = []; offset = 0; more = false
         fetch()
     }
     private func fetch() {
         guard !loading, let server = server, let folder = path.last else { return }
-        loading = true
+        loading = true; loadFailed = false
         buttons.first?.isEnabled = true
         hint.text = "Loading " + folder.name + "…"
         render()
@@ -452,18 +555,16 @@ final class UPnPBrowserView: MediaListView {
                 let page = try await UPnPClient.browse(server, folder: folder.id, start: start)
                 try Task.checkCancellation()
                 guard let self = self, self.ticket == current else { return }
-                let known = Set(self.entries.map { $0.id })
-                let new = page.entries.filter { !known.contains($0.id) }
+                let new = page.freshEntries(after: self.entries)
                 self.entries.append(contentsOf: new)
-                self.offset += page.returned
                 self.more = page.hasMore(start: start) && !new.isEmpty
+                if self.more { self.offset = start + page.returned }
                 self.loading = false
-                self.hint.text = self.path.map { $0.name }.joined(separator: " › ") + " · Hold a file for downloads"
                 self.render()
             } catch is CancellationError { return }
             catch {
                 guard let self = self, self.ticket == current else { return }
-                self.loading = false
+                self.loading = false; self.loadFailed = true
                 self.hint.text = (error as? LibraryError)?.message ?? "Could not open this folder. Tap Refresh to retry."
                 self.render()
             }
@@ -471,42 +572,80 @@ final class UPnPBrowserView: MediaListView {
     }
     private func search() {
         guard let host = host, server != nil else { return }
-        Ui.input(host, title: "Search this folder", text: query, placeholder: "Leave blank to show everything", ok: "Search") { [weak self] text in
-            self?.query = text.trimmed; self?.render()
+        Ui.input(host, title: "Search loaded titles and artists", text: query, placeholder: "Leave blank to show everything", ok: "Search") { [weak self] text in
+            self?.query = text.trimmed
+            self?.table.setContentOffset(.zero, animated: false)
+            self?.render()
         }
     }
-    private func item(_ entry: UPnPEntry) -> MediaItem? {
-        guard let server = server, let resource = entry.resource else { return nil }
+    private func item(_ entry: UPnPEntry, stream: UPnPStream? = nil) -> MediaItem? {
+        guard !entry.isFolder, let server = server, let resource = stream?.url ?? entry.resource else { return nil }
         return MediaItem(kind: type == .music ? .AUDIO : .MOVIE, id: "upnp:\(server.id):\(entry.id)", name: entry.title,
             category: server.name, image: entry.artwork, plot: entry.artist, ext: resource.pathExtension, seriesId: "", sourceURL: resource.absoluteString)
     }
+
+    private var visibleEntries: [UPnPEntry] { entries.filter { $0.matches(type, query: query) } }
+
+    private func subtitle(_ entry: UPnPEntry) -> String {
+        if entry.isFolder { return "Folder" }
+        guard let stream = entry.streams.first else { return "No playable stream" }
+        var parts = entry.artist.isEmpty ? [] : [entry.artist]
+        parts.append(stream.label)
+        if entry.streams.count > 1 { parts.append("\(entry.streams.count) versions") }
+        return parts.joined(separator: " · ")
+    }
+
     private func render() {
-        let filtered = entries.filter { $0.matches(type) && (query.isEmpty || $0.title.localizedCaseInsensitiveContains(query)) }
-        rows = filtered.map { entry in
-            Row(title: entry.title, subtitle: entry.isFolder ? "Folder" : entry.artist.isEmpty ? "Tap to play · hold for options" : entry.artist,
+        guard server != nil else { return }
+        if !loading && !loadFailed {
+            let location = path.map { $0.name }.joined(separator: " › ")
+            let help = type == .music ? "Hold a track for queue or downloads" : "Hold a file for options"
+            hint.text = location + " · " + (query.isEmpty ? help : "Search · " + query)
+        }
+        rows = visibleEntries.map { entry in
+            Row(title: entry.title, subtitle: subtitle(entry),
                 icon: entry.isFolder ? "folder" : type == .music ? "music.note" : "film", action: { [weak self] in
                     guard let self = self else { return }
-                    if entry.isFolder { self.path.append((entry.id, entry.title)); self.query = ""; self.refresh() }
+                    if entry.isFolder { self.path.append(.init(id: entry.id, name: entry.title)); self.query = ""; self.refresh() }
                     else if let item = self.item(entry) { self.onPlay(item) }
                     else { Ui.toast("This item has no playable HTTP media resource") }
                 }, options: entry.isFolder ? nil : { [weak self] in self?.fileOptions(entry) })
         }
-        if more && !loading {
+        if loadFailed {
+            rows.append(Row(title: "Try again", subtitle: path.last?.name ?? libraryName, icon: "arrow.clockwise",
+                            action: { [weak self] in self?.fetch() }))
+            rows.append(Row(title: "All servers", subtitle: "Browse another folder or reconnect your NAS.", icon: "externaldrive",
+                            action: { [weak self] in self?.showServers() }))
+        } else if more && !loading {
             rows.append(Row(title: "Load more…", subtitle: "More items in this folder", icon: "ellipsis", action: { [weak self] in self?.fetch() }))
         } else if rows.isEmpty && !loading {
             rows.append(Row(title: query.isEmpty ? "No \(type == .music ? "music" : "videos") in this folder" : "No matching items", subtitle: "Go back to choose another folder, or refresh to try again.", icon: "folder", action: {}))
         }
     }
     private func fileOptions(_ entry: UPnPEntry) {
-        guard let host = host, let item = item(entry) else { return }
-        Ui.choose(host, title: entry.title, items: ["Play", "Download to iPhone"]) { [weak self] choice in
-            guard let self = self else { return }
-            if choice == 0 { self.onPlay(item) }
-            else {
-                do { try DownloadManager.shared.enqueue(item, provider: nil); Ui.toast("Added to Downloads") }
-                catch { Ui.message(host, title: "Download", message: error.localizedDescription) }
+        guard let host = host, let primary = item(entry) else { return }
+        let offline = DownloadManager.shared.localURL(primary) != nil
+        var options: [(String, () -> Void)] = []
+        if offline {
+            options.append(("Play offline", { [weak self] in self?.onPlay(primary) }))
+        } else {
+            for stream in entry.streams {
+                guard let version = item(entry, stream: stream) else { continue }
+                options.append(("Play · " + stream.label, { [weak self] in self?.onPlay(version) }))
             }
         }
+        if type == .music, let playQueue = onPlayQueue {
+            let tracks = visibleEntries.compactMap { item($0) }
+            options.insert(("Play from here", { playQueue(tracks, primary) }), at: 1)
+        }
+        if !offline {
+            options.append(("Download to iPhone", { [weak host] in
+                guard let host = host else { return }
+                do { try DownloadManager.shared.enqueue(primary, provider: nil); Ui.toast("Added to Downloads") }
+                catch { Ui.message(host, title: "Download", message: error.localizedDescription) }
+            }))
+        }
+        Ui.choose(host, title: entry.title, items: options.map { $0.0 }) { options[$0].1() }
     }
 }
 

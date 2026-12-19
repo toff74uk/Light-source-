@@ -45,6 +45,12 @@ jobs:
         run: |
           swiftc -D LIGHTMEDIA_MULTICAST LightMedia/Core/UPnP.swift LightMedia/Core/UPnPDiscovery.swift LightMedia/Core/BonjourDiscovery.swift LightMedia/Core/DownloadValidation.swift Tests/MediaLibrary/main.swift -o "$RUNNER_TEMP/media-library-tests"
           "$RUNNER_TEMP/media-library-tests"
+      - name: Test playback recovery and music queues
+        run: |
+          swiftc LightMedia/Playback/PlaybackPlan.swift Tests/Playback/main.swift -o "$RUNNER_TEMP/playback-tests"
+          "$RUNNER_TEMP/playback-tests"
+          swiftc LightMedia/Playback/TrackOrder.swift Tests/TrackOrder/main.swift -o "$RUNNER_TEMP/queue-tests"
+          "$RUNNER_TEMP/queue-tests"
       - name: Install XcodeGen
         run: brew install xcodegen
       - name: Generate the Xcode project
