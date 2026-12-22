@@ -1,13 +1,15 @@
 name: Build iPhone app
 
-# Every push compiles the app, which needs no Apple account.
-# Manual dispatch signs and uploads. One explicitly requested 3.16 release commit
-# on main also uploads, without the restricted multicast entitlement.
 on:
   push:
     branches: ["**"]
+    paths-ignore: [README.md, START-HERE-iPhone.md, "docs/**"]
   workflow_dispatch:
     inputs:
+      repeat_checks:
+        description: Repeat all checks even if this commit passed in the last 24 hours
+        type: boolean
+        default: false
       testflight:
         description: "Sign and upload to TestFlight"
         type: boolean
@@ -17,12 +19,41 @@ on:
         type: boolean
         default: false
 
+permissions:
+  contents: read
+
+env:
+  HOMEBREW_NO_AUTO_UPDATE: '1'
+
 concurrency:
-  group: ios-${{ github.ref }}
-  cancel-in-progress: true
+  group: ios-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 jobs:
+  checks:
+    name: Plan checks for this revision
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      verified: ${{ steps.push.outputs.verified }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s ci -p 'test_verified_push.py'
+      - name: Check for a recent successful push of this commit
+        id: push
+        if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && inputs.testflight && !inputs.repeat_checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 ci/verified_push.py
+
   compile:
+    needs: checks
+    if: needs.checks.outputs.verified == ''
     name: Compile check
     runs-on: macos-15-intel
     timeout-minutes: 45
@@ -33,7 +64,9 @@ jobs:
       LIGHTMEDIA_MULTICAST_FLAG: LIGHTMEDIA_MULTICAST
       BUILD_NUMBER: ${{ github.run_number }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Select Xcode 26
         run: |
           ls -d /Applications/Xcode*.app
@@ -46,7 +79,12 @@ jobs:
           swiftc -D LIGHTMEDIA_MULTICAST LightMedia/Core/UPnP.swift LightMedia/Core/UPnPDiscovery.swift LightMedia/Core/BonjourDiscovery.swift LightMedia/Core/DownloadValidation.swift Tests/MediaLibrary/main.swift -o "$RUNNER_TEMP/media-library-tests"
           "$RUNNER_TEMP/media-library-tests"
       - name: Install XcodeGen
-        run: brew install xcodegen
+        run: command -v xcodegen >/dev/null || brew install xcodegen
+      - name: Reuse the pinned MobileVLCKit download
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/Library/Caches/CocoaPods/Pods
+          key: pods-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Podfile', 'Podfile.lock') }}
       - name: Generate the Xcode project
         run: |
           xcodegen generate
@@ -69,7 +107,7 @@ jobs:
           echo "Compiled successfully."
       - name: Keep the build log
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: compile-log
           path: build.log
@@ -77,12 +115,16 @@ jobs:
 
   testflight:
     name: Sign and upload to TestFlight
-    needs: compile
+    needs: [checks, compile]
+    permissions:
+      contents: read
+      actions: read
     if: >-
-      (github.event_name == 'workflow_dispatch' && inputs.testflight) ||
-      (github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-       github.event.head_commit.message == 'Release Light Media 3.16 to TestFlight (Bonjour only)')
-    runs-on: macos-15-intel
+      !cancelled() && github.event_name == 'workflow_dispatch' && inputs.testflight &&
+      needs.checks.result == 'success' &&
+      ((needs.compile.result == 'success') ||
+       (needs.checks.outputs.verified != '' && needs.compile.result == 'skipped'))
+    runs-on: macos-15
     timeout-minutes: 60
     env:
       BUNDLE_ID: ${{ secrets.BUNDLE_ID }}
@@ -93,7 +135,42 @@ jobs:
       LIGHTMEDIA_MULTICAST_FLAG: ${{ inputs.multicast && 'LIGHTMEDIA_MULTICAST' || '' }}
       BUILD_NUMBER: ${{ github.run_number }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Select Xcode 26
+        run: |
+          ls -d /Applications/Xcode*.app
+          XCODE=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          if [ -z "$XCODE" ]; then echo "::error::This build machine has no Xcode 26, which Apple now requires for uploads."; exit 1; fi
+          sudo xcode-select -s "$XCODE/Contents/Developer"
+          xcodebuild -version
+      - name: Install XcodeGen
+        run: command -v xcodegen >/dev/null || brew install xcodegen
+      - name: Reuse the pinned MobileVLCKit download
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/Library/Caches/CocoaPods/Pods
+          key: pods-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Podfile', 'Podfile.lock') }}
+      - name: Generate the Xcode project
+        run: |
+          xcodegen generate
+          pod install
+      - name: Archive
+        run: |
+          set -o pipefail
+          xcodebuild archive \
+            -workspace LightMedia.xcworkspace -scheme LightMedia -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath build/LightMedia.xcarchive \
+            CODE_SIGN_IDENTITY=- AD_HOC_CODE_SIGNING_ALLOWED=YES CODE_SIGN_STYLE=Automatic \
+            > archive.log 2>&1 || {
+              grep -E "error:" archive.log | sort -u | head -100 || true
+              tail -60 archive.log
+              exit 1
+            }
+          codesign --verify --deep --strict build/LightMedia.xcarchive/Products/Applications/LightMedia.app
+          echo "Archived."
       - name: Check the Apple settings are present
         env:
           ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
@@ -108,39 +185,11 @@ jobs:
             echo "::error::Add these repository secrets first:$missing (see START-HERE-iPhone.md)"
             exit 1
           fi
+          [[ "$ASC_KEY_ID" =~ ^[A-Z0-9]+$ ]] || exit 1
+          umask 077
           mkdir -p "$RUNNER_TEMP/keys"
           printf '%s\n' "$ASC_KEY_P8" > "$RUNNER_TEMP/keys/AuthKey_${ASC_KEY_ID}.p8"
           echo "KEY_PATH=$RUNNER_TEMP/keys/AuthKey_${ASC_KEY_ID}.p8" >> "$GITHUB_ENV"
-      - name: Select Xcode 26
-        run: |
-          ls -d /Applications/Xcode*.app
-          XCODE=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
-          if [ -z "$XCODE" ]; then echo "::error::This build machine has no Xcode 26, which Apple now requires for uploads."; exit 1; fi
-          sudo xcode-select -s "$XCODE/Contents/Developer"
-          xcodebuild -version
-      - name: Install XcodeGen
-        run: brew install xcodegen
-      - name: Generate the Xcode project
-        run: |
-          xcodegen generate
-          pod install
-      - name: Archive
-        run: |
-          set -o pipefail
-          xcodebuild archive \
-            -workspace LightMedia.xcworkspace -scheme LightMedia -configuration Release \
-            -destination 'generic/platform=iOS' \
-            -archivePath build/LightMedia.xcarchive \
-            -allowProvisioningUpdates \
-            -authenticationKeyPath "$KEY_PATH" \
-            -authenticationKeyID "$ASC_KEY_ID" \
-            -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
-            > archive.log 2>&1 || {
-              grep -E "error:" archive.log | sort -u | head -100 || true
-              tail -60 archive.log
-              exit 1
-            }
-          echo "Archived."
       - name: Export and upload to TestFlight
         run: |
           cat > ExportOptions.plist <<PLIST
@@ -153,6 +202,7 @@ jobs:
             <key>signingStyle</key><string>automatic</string>
             <key>teamID</key><string>${TEAM_ID}</string>
             <key>manageAppVersionAndBuildNumber</key><false/>
+            <key>testFlightInternalTestingOnly</key><false/>
             <key>uploadSymbols</key><true/>
           </dict>
           </plist>
@@ -173,18 +223,12 @@ jobs:
             }
           tail -5 export.log
           echo "Uploaded. The build appears in TestFlight after Apple finishes processing it (usually 5 to 30 minutes)."
-      - name: Tidy up temporary signing certificates
-        if: always()
-        continue-on-error: true
-        run: |
-          python3 -m pip install --quiet --user --break-system-packages pyjwt cryptography || python3 -m pip install --quiet --user pyjwt cryptography
-          python3 ci/revoke_dev_certs.py
       - name: Remove the key file
         if: always()
         run: rm -rf "$RUNNER_TEMP/keys"
       - name: Keep the signing logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: signing-logs
           path: |
