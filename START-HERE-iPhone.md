@@ -83,7 +83,9 @@ In the repository: **Settings → Secrets and variables → Actions → New repo
 3. In App Store Connect open the app → **TestFlight** → Internal Testing → create a group and add yourself.
 4. Install the **TestFlight** app on the iPhone, accept the invitation, and install Light Media.
 
-Each later run uploads a new build number; TestFlight offers it as an update. A TestFlight build
+A manual TestFlight run can reuse successful push checks from the same branch and commit for 24 hours. Choose **Repeat all checks** to run them again. If no matching result is available, all checks run before signing. The workflow always creates a fresh archive. Apple cloud signing happens during export, without creating or revoking development certificates.
+
+Each later signed run uploads a new build number; TestFlight offers it as an update. A TestFlight build
 lasts 90 days, so run the workflow again before then.
 
 ## Good to know
