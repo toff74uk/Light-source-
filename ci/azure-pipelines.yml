@@ -1,0 +1,160 @@
+# Use a private Azure DevOps project and the Microsoft-hosted Azure Pipelines pool.
+# Protect LightApple with branch checks and limit access to approved release pipelines.
+# Allow feature/playback-and-nas for Media. Store ASC_KEY_P8_BASE64 as a secret.
+# The default check needs neither an Apple account nor a variable group.
+trigger: none
+pr: none
+
+parameters:
+- name: testflight
+  displayName: Upload Light Media to TestFlight
+  type: boolean
+  default: false
+
+pool:
+  name: Azure Pipelines
+  vmImage: macOS-26
+
+jobs:
+- job: LightMedia
+  displayName: Light Media iOS
+  timeoutInMinutes: 60
+  condition: and(succeeded(), eq(variables['Build.Reason'], 'Manual'), eq(variables['Build.SourceBranch'], 'refs/heads/feature/playback-and-nas'))
+  variables:
+  - name: HOMEBREW_NO_AUTO_UPDATE
+    value: '1'
+  - name: COCOAPODS_DISABLE_STATS
+    value: 'true'
+  - ${{ if eq(parameters.testflight, true) }}:
+    - group: LightApple
+  steps:
+  - checkout: self
+    persistCredentials: false
+    fetchDepth: 1
+
+  - bash: |
+      set -euo pipefail
+      export DEVELOPER_DIR="$(python3 - <<'PY'
+      import pathlib, re
+      builds = []
+      for app in pathlib.Path('/Applications').glob('Xcode_26*.app'):
+          match = re.fullmatch(r'Xcode_(26(?:\.\d+)*)\.app', app.name)
+          if match:
+              builds.append((tuple(map(int, match[1].split('.'))), app))
+      if not builds:
+          raise SystemExit("A stable Xcode 26 install is required")
+      print(max(builds)[1] / "Contents/Developer")
+      PY
+      )"
+      test -d "$DEVELOPER_DIR"
+      xcodebuild -version
+      sdk="$(xcrun --sdk iphoneos --show-sdk-version)"
+      test "${sdk%%.*}" = 26
+      echo "##vso[task.setvariable variable=DEVELOPER_DIR]$DEVELOPER_DIR"
+    displayName: Select stable Xcode 26
+
+  - bash: |
+      set -euo pipefail
+      out="$AGENT_TEMPDIRECTORY"
+      swiftc -D LIGHTMEDIA_MULTICAST LightMedia/Core/UPnP.swift LightMedia/Core/UPnPDiscovery.swift \
+        LightMedia/Core/BonjourDiscovery.swift LightMedia/Core/DownloadValidation.swift \
+        Tests/MediaLibrary/main.swift -o "$out/media-library-tests"
+      "$out/media-library-tests"
+      swiftc LightMedia/Playback/PlaybackPlan.swift LightMedia/Playback/PortraitPlayerLayout.swift \
+        Tests/Playback/main.swift -o "$out/playback-tests"
+      "$out/playback-tests"
+      swiftc LightMedia/Playback/TrackOrder.swift Tests/TrackOrder/main.swift -o "$out/queue-tests"
+      "$out/queue-tests"
+    displayName: Test network libraries, downloads, playback recovery and queues
+
+  - bash: |
+      set -euo pipefail
+      command -v xcodegen >/dev/null || brew install xcodegen
+      command -v pod >/dev/null || brew install cocoapods
+      export BUILD_NUMBER="$BUILD_BUILDID"
+      export LIGHTMEDIA_ENTITLEMENTS="" LIGHTMEDIA_MULTICAST_FLAG=""
+      [[ "$BUNDLE_ID" =~ ^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$ ]] || { echo 'Set MEDIA_BUNDLE_ID in LightApple.'; exit 1; }
+      xcodegen generate
+      pod install
+    displayName: Generate the workspace and install MobileVLCKit
+    env:
+      ${{ if eq(parameters.testflight, true) }}:
+        BUNDLE_ID: $(MEDIA_BUNDLE_ID)
+        TEAM_ID: $(APPLE_TEAM_ID)
+      ${{ else }}:
+        BUNDLE_ID: com.example.lightmedia
+        TEAM_ID: ''
+
+  - bash: |
+      set -euo pipefail
+      bash ci/simulator_playback.sh
+    displayName: Check playback and the music queue on the iPhone simulator
+    env:
+      RUNNER_TEMP: $(Agent.TempDirectory)
+      ${{ if eq(parameters.testflight, true) }}:
+        BUNDLE_ID: $(MEDIA_BUNDLE_ID)
+      ${{ else }}:
+        BUNDLE_ID: com.example.lightmedia
+
+  - ${{ if eq(parameters.testflight, false) }}:
+    - bash: |
+        set -euo pipefail
+        xcodebuild -quiet build -workspace LightMedia.xcworkspace -scheme LightMedia \
+          -configuration Release -destination 'generic/platform=iOS' \
+          -derivedDataPath "$AGENT_TEMPDIRECTORY/Media" COMPILER_INDEX_STORE_ENABLE=NO \
+          CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
+        test -x "$AGENT_TEMPDIRECTORY/Media/Build/Products/Release-iphoneos/LightMedia.app/LightMedia"
+      displayName: Compile and verify the unsigned iPhone app
+
+  - ${{ if eq(parameters.testflight, true) }}:
+    - bash: |
+        set -euo pipefail
+        archive="$AGENT_TEMPDIRECTORY/LightMedia.xcarchive"
+        xcodebuild -quiet archive -workspace LightMedia.xcworkspace -scheme LightMedia \
+          -configuration Release -destination 'generic/platform=iOS' -archivePath "$archive" \
+          COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGN_IDENTITY=- AD_HOC_CODE_SIGNING_ALLOWED=YES CODE_SIGN_STYLE=Automatic
+        app="$archive/Products/Applications/LightMedia.app"
+        codesign --verify --deep --strict "$app"
+        test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = "$BUNDLE_ID"
+      displayName: Archive and verify the registered app
+      env:
+        BUNDLE_ID: $(MEDIA_BUNDLE_ID)
+
+    - bash: |
+        set -euo pipefail
+        umask 077
+        keydir="$(mktemp -d "$AGENT_TEMPDIRECTORY/media-asc.XXXXXX")"
+        trap 'rm -rf "$keydir"' EXIT
+        export KEYDIR="$keydir"
+        python3 - <<'PY'
+        import base64, binascii, os, pathlib, plistlib, re
+        directory = pathlib.Path(os.environ["KEYDIR"])
+        for name, pattern in (("APPLE_TEAM_ID", "[A-Z0-9]{10}"), ("ASC_KEY_ID", "[A-Z0-9]{10}"),
+                              ("ASC_ISSUER_ID", r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")):
+            if not re.fullmatch(pattern, os.environ.get(name, "")):
+                raise SystemExit("Missing or invalid LightApple variable: " + name)
+        try:
+            key = base64.b64decode(os.environ["ASC_KEY_P8_BASE64"].strip(), validate=True).strip()
+        except (binascii.Error, ValueError, KeyError):
+            raise SystemExit("Invalid ASC_KEY_P8_BASE64") from None
+        if not key.startswith(b"-----BEGIN PRIVATE KEY-----") or not key.endswith(b"-----END PRIVATE KEY-----"):
+            raise SystemExit("Expected a base64-encoded Apple API private key")
+        (directory / "key.p8").write_bytes(key + b"\n")
+        # Xcode checks existing App Store Connect builds when assigning the upload number.
+        options = dict(method="app-store-connect", destination="upload", signingStyle="automatic",
+                       teamID=os.environ["APPLE_TEAM_ID"], manageAppVersionAndBuildNumber=True,
+                       uploadSymbols=True, testFlightInternalTestingOnly=False)
+        (directory / "ExportOptions.plist").write_bytes(plistlib.dumps(options))
+        PY
+        unset ASC_KEY_P8_BASE64
+        xcodebuild -exportArchive -archivePath "$AGENT_TEMPDIRECTORY/LightMedia.xcarchive" \
+          -exportPath "$AGENT_TEMPDIRECTORY/MediaExport" -exportOptionsPlist "$keydir/ExportOptions.plist" \
+          -allowProvisioningUpdates -authenticationKeyPath "$keydir/key.p8" \
+          -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+      displayName: Cloud-sign and upload to TestFlight
+      condition: and(succeeded(), eq(variables['Build.Reason'], 'Manual'), eq(variables['Build.SourceBranch'], 'refs/heads/feature/playback-and-nas'))
+      env:
+        APPLE_TEAM_ID: $(APPLE_TEAM_ID)
+        ASC_KEY_ID: $(ASC_KEY_ID)
+        ASC_ISSUER_ID: $(ASC_ISSUER_ID)
+        ASC_KEY_P8_BASE64: $(ASC_KEY_P8_BASE64)
